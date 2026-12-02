@@ -37,8 +37,8 @@ async function viaGoogleClients5(text, from, to) {
 
 async function viaMyMemory(text, from, to) {
   const url = 'https://api.mymemory.translated.net/get?q=' +
-    encodeURIComponent(text.slice(0, 480)) + '&langpair=' + encodeURIComponent(from + '|' + to);
-  const r = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(5000) });
+    encodeURIComponent(text.slice(0, 480)) + '&langpair=' + encodeURIComponent(from + '|' + to) + '&de=enreader@yd.bot.cd';
+  const r = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(6000) });
   if (!r.ok) return '';
   const data = await r.json();
   if (data.responseStatus !== 200 && data.responseStatus !== '200') return '';
