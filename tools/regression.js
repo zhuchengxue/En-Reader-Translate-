@@ -2,6 +2,7 @@ const { chromium } = require('playwright');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const { createHash } = require('crypto');
 const ROOT = path.resolve(__dirname, '..');
 const PORT = 8931;
 const PROXY = 8932;
@@ -9,9 +10,43 @@ const MIME = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css', 
 
 function serve(root, port) {
   const rootNorm = path.resolve(root);
+  const syncStore = new Map();
+  const itemTs = (it) => (it && typeof it === 'object') ? Math.max(Number(it.updatedAt) || 0, Number(it.deletedAt) || 0, Number(it.addedAt) || 0) : 0;
+  const mergeStates = (a, b) => {
+    const out = { version: 1, updatedAt: Date.now(), books: {}, bookmarks: {}, vocab: {} };
+    for (const f of ['books', 'bookmarks', 'vocab']) {
+      const ma = (a && a[f]) || {}, mb = (b && b[f]) || {};
+      for (const k of new Set([...Object.keys(ma), ...Object.keys(mb)])) {
+        if (!ma[k]) out[f][k] = mb[k];
+        else if (!mb[k]) out[f][k] = ma[k];
+        else out[f][k] = itemTs(mb[k]) >= itemTs(ma[k]) ? mb[k] : ma[k];
+      }
+    }
+    return out;
+  };
   return new Promise(res => {
     const srv = http.createServer((req, r) => {
       let p = decodeURIComponent(req.url.split('?')[0]);
+      if (p === '/api/state') {
+        const auth = req.headers.authorization || '';
+        const m = auth.match(/^Bearer\s+(.+)$/i);
+        const token = m ? m[1].trim() : '';
+        if (token.length < 8) { r.writeHead(401, { 'Content-Type': 'application/json' }); r.end(JSON.stringify({ error: 'bad token' })); return; }
+        const key = 'state:v1:' + createHash('sha256').update(token).digest('hex');
+        const cur = syncStore.get(key) || { version: 1, updatedAt: 0, books: {}, bookmarks: {}, vocab: {} };
+        if (req.method === 'GET') { r.writeHead(200, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(cur)); return; }
+        let b = '';
+        req.on('data', c => b += c);
+        req.on('end', () => {
+          let inc = {};
+          try { inc = JSON.parse(b); } catch (e) {}
+          const merged = mergeStates(cur, inc);
+          syncStore.set(key, merged);
+          r.writeHead(200, { 'Content-Type': 'application/json' });
+          r.end(JSON.stringify(merged));
+        });
+        return;
+      }
       if (p === '/api/translate') {
         let b = '';
         req.on('data', c => b += c);
@@ -658,6 +693,57 @@ async function setClickMode(page, mode) {
     return { ok: before >= 1 && after === 0, before, after };
   });
   check('删书级联清理孤儿书签', delBmCheck.ok, JSON.stringify(delBmCheck));
+
+  // ===== 轻量跨设备进度同步 E2E（电脑推送 → 手机直达链接自动绑定 → 同指纹导入自动续读） =====
+  // 1. 电脑端：重新打开 Gatsby 翻到第 3 章，添加书签与生词，生成同步口令并推送
+  await openByTitle('Gatsby'); await waitLoading();
+  await page.waitForSelector('#reader-container .txt-content', { timeout: 10000 }).catch(() => {});
+  await page.evaluate(() => { document.querySelector('#btn-next').click(); });
+  await page.waitForTimeout(200);
+  await page.evaluate(() => { document.querySelector('#btn-next').click(); });
+  await page.waitForTimeout(1000); // 等待 queueSave(800ms) 写入 IndexedDB
+  await page.evaluate(() => document.querySelector('#btn-bookmark').click());
+  await page.waitForTimeout(250);
+  await page.evaluate(() => document.querySelector('#btn-bm-add').click());
+  await page.waitForTimeout(350);
+  await page.evaluate(() => document.querySelector('#btn-bm-close').click());
+  await page.evaluate(async () => {
+    await DB.put('vocab', { word: 'synctestword', phonetic: '', zh: '同步测试词', en: 'test', book: 'Gatsby', addedAt: Date.now(), updatedAt: Date.now() });
+  });
+  await page.evaluate(() => document.querySelector('#btn-back').click());
+  await page.waitForTimeout(400);
+  await page.evaluate(() => document.querySelector('#btn-sync').click());
+  await page.waitForTimeout(250);
+  await page.evaluate(() => document.querySelector('#sync-gen').click());
+  await page.waitForTimeout(700);
+  const shareUrl = await page.evaluate(() => Sync.getShareUrl());
+  check('跨设备同步生成手机直达链接', /#sync=ENR-/.test(shareUrl), shareUrl.slice(-30));
+
+  // 2. 手机端（全新独立浏览器上下文）：打开直达链接 → 免输口令自动绑定 → 看到云端进度与生词 → 导入同书自动续读第 3 章
+  const sctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const spage = await sctx.newPage();
+  spage.on('pageerror', e => logs.push('SYNC MOBILE PAGEERROR: ' + e.message));
+  await spage.goto(shareUrl);
+  await spage.waitForTimeout(1200);
+  const syncMobile = await spage.evaluate(async () => ({
+    hashCleared: location.hash === '',
+    configured: Sync.isConfigured(),
+    remoteCount: document.querySelectorAll('#remote-grid .remote-card').length,
+    hasVocab: (await DB.getAll('vocab')).some(v => v.word === 'synctestword')
+  }));
+  check('手机直达链接自动绑定并抹除 URL hash', syncMobile.hashCleared && syncMobile.configured, JSON.stringify(syncMobile));
+  check('手机端展示云端未导入书进度与生词', syncMobile.remoteCount >= 1 && syncMobile.hasVocab, JSON.stringify(syncMobile));
+
+  // 在手机端导入同一本 Gatsby TXT → 应按内容指纹自动接续电脑端的第 3 章进度与书签
+  const sfi = await spage.waitForSelector('#file-input', { state: 'attached' });
+  await sfi.setInputFiles([path.join(ROOT, 'samples/The-Great-Gatsby-Sample.txt')]);
+  await spage.waitForTimeout(1200);
+  await spage.evaluate(() => { const c = document.querySelector('#shelf-grid .book-card'); c && c.click(); });
+  await spage.waitForSelector('#reader-container .txt-content', { timeout: 10000 }).catch(() => {});
+  await spage.waitForTimeout(600);
+  const resumedLabel = await spage.$eval('#page-label', el => el.textContent);
+  check('手机导入同名书按指纹自动续读第 3 章', /^3\//.test(resumedLabel), resumedLabel);
+  await sctx.close();
 
   await browser.close();
   srv.close(); proxy.close();

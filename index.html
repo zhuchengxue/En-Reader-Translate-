@@ -7,7 +7,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%233b82f6'/%3E%3Cpath d='M50 30c-6-4-15-5-22-2v44c7-3 16-2 22 2 6-4 15-5 22-2V28c-7-3-16-2-22 2z' fill='white'/%3E%3Cpath d='M50 30v44' stroke='%233b82f6' stroke-width='4'/%3E%3C/svg%3E">
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#3b82f6">
-<link rel="stylesheet" href="css/style.css?v=2026-07-30.58">
+<link rel="stylesheet" href="css/style.css?v=2026-07-30.59">
 </head>
 <body data-theme="light" data-view="shelf">
 
@@ -22,6 +22,7 @@
       <span id="stat-line" class="stat-line">今日阅读 0 分钟</span>
     </div>
     <div class="shelf-actions">
+      <button id="btn-sync" class="btn-ghost btn-sync" title="跨设备进度同步"><span class="sync-dot"></span><span>同步</span></button>
       <button id="btn-vocab" class="btn-ghost">生词本 <span id="vocab-count" class="badge">0</span></button>
       <button id="btn-store" class="btn-ghost btn-store" title="古腾堡书城">
         <svg class="btn-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6c-1.6-1.4-4.4-1.9-8-1.4V18c3.6-.5 6.4 0 8 1.4 1.6-1.4 4.4-1.9 8-1.4V4.6c-3.6-.5-6.4 0-8 1.4z"/><path d="M12 6v13"/></svg>
@@ -31,6 +32,13 @@
     </div>
   </header>
   <main id="shelf-grid" class="shelf-grid"></main>
+  <section id="remote-shelf" class="remote-shelf hidden">
+    <div class="remote-shelf-head">
+      <h3>云端阅读进度（本机未导入）</h3>
+      <span class="set-hint">公版书可一键下载续读；私有书导入同名文件自动接续进度</span>
+    </div>
+    <div id="remote-grid" class="remote-grid"></div>
+  </section>
   <div id="shelf-empty" class="shelf-empty hidden">
     <div class="empty-book-icon"></div>
     <p>书架空空如也</p>
@@ -336,6 +344,38 @@ export default {
   </div>
 </div>
 
+<!-- ============ 跨设备进度同步模态 ============ -->
+<div id="sync-mask" class="mask hidden"></div>
+<div id="sync-modal" class="sync-modal">
+  <div class="sync-head">
+    <h3>跨设备进度同步</h3>
+    <button id="sync-close" class="btn-ghost" aria-label="关闭">✕</button>
+  </div>
+  <p class="set-hint">仅同步阅读进度、书签和生词（几 KB 秒级同步，不上传书文件）。同一本书两端导入自动按内容指纹匹配。</p>
+  <div id="sync-setup" class="sync-section">
+    <button id="sync-gen" class="tool-btn tool-btn-accent sync-full-btn">一键生成口令并开启</button>
+    <div class="sync-divider"><span>或填入已有口令</span></div>
+    <div class="sync-input-row">
+      <input id="sync-token-input" class="set-input" type="password" minlength="8" autocomplete="off" spellcheck="false" placeholder="粘贴口令（至少 8 位）">
+      <button id="sync-save" class="tool-btn">绑定</button>
+    </div>
+  </div>
+  <div id="sync-active" class="sync-section hidden">
+    <div id="sync-status-line" class="sync-status-line">已开启同步</div>
+    <div class="sync-btn-row">
+      <button id="sync-now" class="tool-btn tool-btn-accent">立即同步</button>
+      <button id="sync-copy-link" class="tool-btn">复制手机直达链接</button>
+    </div>
+    <p class="set-hint">把直达链接发到手机浏览器打开，免输口令自动同步。</p>
+    <div class="sync-token-row">
+      <span class="set-hint">当前口令：<code id="sync-token-mask">••••••••</code></span>
+      <button id="sync-copy-token" class="link-btn">复制口令</button>
+      <button id="sync-clear" class="link-btn sync-danger">解绑</button>
+    </div>
+  </div>
+  <div id="sync-error" class="activate-error hidden"></div>
+</div>
+
 <!-- ============ 诊断面板（排查打不开等问题） ============ -->
 <div id="diag-panel" class="diag-panel hidden">
   <div class="diag-head"><h3>运行自检</h3><button id="diag-close" class="btn-ghost">✕</button></div>
@@ -354,7 +394,7 @@ export default {
 /* 版本守卫：若浏览器缓存喂了旧版 app.js（APP_VER 与本页期望不符），
  * 自动注销 SW + 清空 Cache Storage + 强制带参重载一次，自愈旧缓存混跑。
  * sessionStorage 防死循环：自愈一次后若仍不符则停手（说明是别的问题）。 */
-window.__EXPECT_VER = '2026-07-30.58';
+window.__EXPECT_VER = '2026-07-30.59';
 window.addEventListener('load', function () {
   try {
     if (window.APP_VER === window.__EXPECT_VER) { sessionStorage.removeItem('ver-fix'); return; }
@@ -371,16 +411,17 @@ window.addEventListener('load', function () {
   } catch (e) {}
 });
 </script>
-<script src="js/db.js?v=2026-07-30.58"></script>
-<script src="js/services.js?v=2026-07-30.58"></script>
-<script src="js/interaction.js?v=2026-07-30.58"></script>
-<script src="js/readers/txt.js?v=2026-07-30.58"></script>
-<script src="js/readers/epub.js?v=2026-07-30.58"></script>
-<script src="js/readers/pdf.js?v=2026-07-30.58"></script>
-<script src="js/license.js?v=2026-07-30.58"></script>
-<script src="js/gutenberg.js?v=2026-07-30.58"></script>
-<script src="js/tts-controller.js?v=2026-07-30.58"></script>
-<script src="js/popups.js?v=2026-07-30.58"></script>
-<script src="js/app.js?v=2026-07-30.58"></script>
+<script src="js/db.js?v=2026-07-30.59"></script>
+<script src="js/services.js?v=2026-07-30.59"></script>
+<script src="js/interaction.js?v=2026-07-30.59"></script>
+<script src="js/readers/txt.js?v=2026-07-30.59"></script>
+<script src="js/readers/epub.js?v=2026-07-30.59"></script>
+<script src="js/readers/pdf.js?v=2026-07-30.59"></script>
+<script src="js/license.js?v=2026-07-30.59"></script>
+<script src="js/gutenberg.js?v=2026-07-30.59"></script>
+<script src="js/sync.js?v=2026-07-30.59"></script>
+<script src="js/tts-controller.js?v=2026-07-30.59"></script>
+<script src="js/popups.js?v=2026-07-30.59"></script>
+<script src="js/app.js?v=2026-07-30.59"></script>
 </body>
 </html>

@@ -10,6 +10,7 @@
 - `js/readers/{txt,epub,pdf}.js`：三格式阅读引擎，按需加载 `vendor/` 下的 `epub.js` 与 `pdf.js`。
 - `js/license.js`：休眠态的 Ed25519 买断制授权模块（`LICENSE_ENABLED = false`）。
 - `js/gutenberg.js`：古腾堡书城客户端（走 `/api/gutenberg` 规避 CORS）。
+- `js/sync.js`：轻量跨设备进度同步（仅同步 JSON 进度/书签/生词，基于内容指纹 SHA-256 匹配，支持 `#sync=` URL 免输口令绑定，走 `/api/state` + `SYNC_KV`）。
 - `js/tts-controller.js`：连续朗读状态机，只依赖 Reader 统一契约。
 - `js/popups.js`：词典卡片与句子翻译弹层的视口避让定位与增量渲染。
 - `js/app.js`：视图路由、书架、导入、书城、书签、生词本、设置与事件绑定。

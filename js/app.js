@@ -1,6 +1,6 @@
 /* 主控逻辑：书架 / 导入 / 阅读 / 生词本 / 设置 / 统计 */
 (() => {
-  const APP_VER = '2026-07-30.58'; // 前端版本号：诊断面板可见 + index.html 版本守卫比对
+  const APP_VER = '2026-07-30.59'; // 前端版本号：诊断面板可见 + index.html 版本守卫比对
   window.APP_VER = APP_VER;
   const $ = s => document.querySelector(s);
   const $$ = s => Array.from(document.querySelectorAll(s));
@@ -220,6 +220,54 @@
     }
     updateStatLine();
     updateVocabCount();
+    renderRemoteShelf(books);
+  }
+
+  /* 云端有进度但本机未导入的书：公版书可一键下载续读，私有书提示导入同名文件自动续读 */
+  function renderRemoteShelf(localBooks) {
+    const sec = $('#remote-shelf');
+    const grid = $('#remote-grid');
+    if (!sec || !grid || typeof Sync === 'undefined' || !Sync.isConfigured()) {
+      if (sec) sec.classList.add('hidden');
+      return;
+    }
+    const localHashes = new Set((localBooks || []).map(b => b.hash).filter(Boolean));
+    const remotes = Sync.getRemoteBooks().filter(rb => rb && rb.hash && !localHashes.has(rb.hash));
+    sec.classList.toggle('hidden', remotes.length === 0);
+    grid.innerHTML = '';
+    for (const rb of remotes) {
+      const card = document.createElement('div');
+      card.className = 'remote-card';
+      const pct = Math.round((Number(rb.progress) || 0) * 100);
+      const actLabel = rb.gutenbergUrl ? '下载并续读' : '导入文件以续读';
+      card.innerHTML =
+        '<div class="remote-card-title">' + esc(rb.title) + '</div>' +
+        '<div class="remote-card-meta">' + String(rb.type || 'ebook').toUpperCase() + ' · 云端已读 ' + pct + '%</div>' +
+        '<button class="tool-btn remote-card-act">' + actLabel + '</button>';
+      const btn = card.querySelector('.remote-card-act');
+      btn.addEventListener('click', async () => {
+        if (rb.gutenbergUrl) {
+          btn.disabled = true; btn.textContent = '下载中…';
+          try {
+            const buf = await Gutenberg.download(rb.gutenbergUrl);
+            const id = await addBookFromBuffer(buf, {
+              ext: rb.type || 'epub', name: rb.title + '.' + (rb.type || 'epub'),
+              titleHint: rb.title, authorHint: rb.author || '', source: 'gutenberg',
+              gutenbergUrl: rb.gutenbergUrl
+            });
+            renderShelf();
+            openBook(id);
+          } catch (e) {
+            btn.disabled = false; btn.textContent = actLabel;
+            toast('下载失败：' + (e && e.message ? e.message : e));
+          }
+        } else {
+          toast('请导入《' + rb.title + '》原文件，将自动接续 ' + pct + '% 进度');
+          $('#file-input').click();
+        }
+      });
+      grid.appendChild(card);
+    }
   }
 
   function updateStatLine() {
@@ -261,9 +309,22 @@
   }
 
   /* 把一本书的二进制（ArrayBuffer）解析元数据/封面并写入 IndexedDB。
-   * importFiles（本地文件）与古腾堡下载都复用它，保证入库逻辑唯一。 */
+   * importFiles（本地文件）与古腾堡下载都复用它，保证入库逻辑唯一。
+   * 同一内容指纹（hash）不会重复入库；若云端已有该书进度，导入时自动继承。 */
   async function addBookFromBuffer(buf, opts) {
     const ext = opts.ext;
+    const hash = await DB.computeHash(buf);
+    const existingBooks = await DB.getAll('books');
+    const dup = existingBooks.find(b => b.hash && b.hash === hash);
+    if (dup) {
+      const f = await DB.get('files', dup.id);
+      if (!f || !f.data) await DB.put('files', { id: dup.id, data: buf });
+      if (opts.gutenbergUrl && !dup.gutenbergUrl) {
+        dup.gutenbergUrl = opts.gutenbergUrl;
+        await DB.put('books', dup);
+      }
+      return dup.id;
+    }
     /* 按需加载重型解析库（epub.js / pdf.js），取元数据与封面要用；命中缓存 Promise 不重复下载 */
     if (ext === 'epub' || ext === 'pdf') { try { await ensureVendor(ext); } catch (e) { console.error(e); } }
     const id = 'b' + Date.now() + Math.random().toString(36).slice(2, 7);
@@ -289,8 +350,24 @@
     if (ext === 'pdf') {
       try { cover = await withTimeout(pdfCover(buf.slice(0)), 10000, 'pdf-cover'); } catch (e) {}
     }
+    /* 若云端已有该内容指纹的阅读进度，导入即自动接续 */
+    let progress = 0, location = null, updatedAt = Date.now();
+    if (typeof Sync !== 'undefined' && Sync.isConfigured()) {
+      const rb = Sync.getRemoteBooks().find(x => x.hash === hash);
+      if (rb && (rb.location || rb.progress)) {
+        progress = Number(rb.progress) || 0;
+        location = rb.location || null;
+        updatedAt = Number(rb.updatedAt) || updatedAt;
+      }
+    }
     await DB.put('files', { id, data: buf });
-    await DB.put('books', { id, type: ext, title, author, cover, fileName: opts.name || title, addedAt: Date.now(), progress: 0, location: null, source: opts.source || 'import' });
+    await DB.put('books', {
+      id, hash, type: ext, title, author, cover,
+      fileName: opts.name || title, addedAt: Date.now(), updatedAt,
+      progress, location, source: opts.source || 'import',
+      gutenbergUrl: opts.gutenbergUrl || ''
+    });
+    if (typeof Sync !== 'undefined') Sync.schedulePush(1500);
     return id;
   }
 
@@ -376,7 +453,8 @@
           const buf = await Gutenberg.download(fmt.url);
           await addBookFromBuffer(buf, {
             ext: fmt.ext, name: b.title + '.' + fmt.ext,
-            titleHint: b.title, authorHint: author, coverHint: b.cover, source: 'gutenberg'
+            titleHint: b.title, authorHint: author, coverHint: b.cover,
+            source: 'gutenberg', gutenbergUrl: fmt.url
           });
           btn.textContent = '✓ 已加入书架'; btn.classList.add('done');
           toast('已下载《' + b.title + '》到书架');
@@ -430,6 +508,7 @@
       item.querySelector('.bm-del').addEventListener('click', async (e) => {
         e.stopPropagation();
         await DB.delBookmark(bm.id);
+        if (typeof Sync !== 'undefined') { Sync.recordBookmarkDelete(bm.id); Sync.schedulePush(1500); }
         renderBookmarks();
       });
       list.appendChild(item);
@@ -452,9 +531,11 @@
         text = (ctx && ctx.text || '').trim();
       }
     } catch (e) {}
+    const curBook = await DB.get('books', currentBookId);
     const bm = {
       id: currentBookId + ':' + Date.now(),
       bookId: currentBookId,
+      bookHash: (curBook && curBook.hash) || '',
       name,
       label: ($('#page-label').textContent || '').trim(),
       title,
@@ -463,6 +544,7 @@
       addedAt: Date.now()
     };
     await DB.addBookmark(bm);
+    if (typeof Sync !== 'undefined') Sync.schedulePush(1500);
     if (input) input.value = '';
     toast('已添加书签');
     renderBookmarks();
@@ -561,6 +643,7 @@
       book.location = info.location;
       book.updatedAt = Date.now();
       await DB.put('books', book);
+      if (typeof Sync !== 'undefined') Sync.schedulePush(3000);
     }, 800);
   }
 
@@ -854,6 +937,7 @@
       item.querySelector('.v-speak').addEventListener('click', () => TTS.speak(v.word));
       item.querySelector('.v-del').addEventListener('click', async () => {
         await DB.del('vocab', v.word);
+        if (typeof Sync !== 'undefined') { Sync.recordVocabDelete(v.word); Sync.schedulePush(1500); }
         renderVocab();
         updateVocabCount();
       });
@@ -1142,8 +1226,10 @@
         zh: cur.zh || '',
         en: cur.en || '',
         book: currentBookTitle,
-        addedAt: Date.now()
+        addedAt: Date.now(),
+        updatedAt: Date.now()
       });
+      if (typeof Sync !== 'undefined') Sync.schedulePush(1500);
       updateVocabCount();
       toast('已添加');
       popups.hideDict();
@@ -1175,6 +1261,121 @@
 
     /* 主文档单词交互（TXT / PDF） */
     Interaction.attach(document, null, handlers);
+
+    /* 轻量跨设备进度同步 */
+    on('#btn-sync', 'click', openSyncModal);
+    on('#sync-close', 'click', closeSyncModal);
+    on('#sync-mask', 'click', closeSyncModal);
+    on('#sync-gen', 'click', async () => {
+      try {
+        Sync.setToken(Sync.generateToken());
+        updateSyncUI();
+        await runSync(true);
+      } catch (e) { showSyncError(e && e.message ? e.message : '开启失败'); }
+    });
+    on('#sync-save', 'click', async () => {
+      const inp = $('#sync-token-input');
+      try {
+        Sync.setToken(inp ? inp.value : '');
+        if (inp) inp.value = '';
+        updateSyncUI();
+        await runSync(true);
+      } catch (e) { showSyncError(e && e.message ? e.message : '口令无效'); }
+    });
+    on('#sync-token-input', 'keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#sync-save').click(); } });
+    on('#sync-now', 'click', () => runSync(true));
+    on('#sync-copy-link', 'click', () => {
+      const url = Sync.getShareUrl();
+      if (!url) return;
+      if (navigator.clipboard) navigator.clipboard.writeText(url).then(() => toast('已复制手机直达链接'), () => toast('复制失败'));
+      else toast('当前环境不支持自动复制');
+    });
+    on('#sync-copy-token', 'click', () => {
+      const t = Sync.getToken();
+      if (!t) return;
+      if (navigator.clipboard) navigator.clipboard.writeText(t).then(() => toast('已复制同步口令'), () => toast('复制失败'));
+      else toast('当前环境不支持自动复制');
+    });
+    on('#sync-clear', 'click', () => {
+      if (!confirm('解绑同步口令？（不会删除本机任何书籍和进度）')) return;
+      Sync.setToken('');
+      updateSyncUI();
+      renderShelf();
+      toast('已解绑同步');
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && typeof Sync !== 'undefined') Sync.flushOnHide();
+    });
+  }
+
+  function showSyncError(msg) {
+    const err = $('#sync-error');
+    if (!err) return;
+    if (msg) { err.textContent = msg; err.classList.remove('hidden'); }
+    else { err.textContent = ''; err.classList.add('hidden'); }
+  }
+
+  function updateSyncUI() {
+    if (typeof Sync === 'undefined') return;
+    const onState = Sync.isConfigured();
+    const btn = $('#btn-sync');
+    if (btn) btn.classList.toggle('on', onState);
+    const setup = $('#sync-setup');
+    const active = $('#sync-active');
+    if (setup) setup.classList.toggle('hidden', onState);
+    if (active) active.classList.toggle('hidden', !onState);
+    if (onState) {
+      const last = Sync.getLastSyncedAt();
+      const status = $('#sync-status-line');
+      if (status) {
+        status.textContent = last
+          ? '已开启同步 · 上次同步 ' + new Date(last).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+          : '已开启同步 · 尚未同步';
+      }
+      const t = Sync.getToken();
+      const mask = $('#sync-token-mask');
+      if (mask) mask.textContent = t.length > 8 ? (t.slice(0, 4) + '••••' + t.slice(-4)) : '••••••••';
+    }
+    showSyncError(Sync.getLastError());
+  }
+
+  function openSyncModal() {
+    updateSyncUI();
+    $('#sync-modal').classList.add('open');
+    $('#sync-mask').classList.remove('hidden');
+  }
+
+  function closeSyncModal() {
+    $('#sync-modal').classList.remove('open');
+    $('#sync-mask').classList.add('hidden');
+  }
+
+  async function runSync(interactive) {
+    if (typeof Sync === 'undefined' || !Sync.isConfigured()) return;
+    const btn = $('#btn-sync');
+    const nowBtn = $('#sync-now');
+    if (btn) btn.classList.add('syncing');
+    if (nowBtn) { nowBtn.disabled = true; nowBtn.textContent = '同步中…'; }
+    showSyncError('');
+    try {
+      const res = await Sync.syncNow();
+      updateSyncUI();
+      if (view() === 'shelf') await renderShelf();
+      else if (view() === 'vocab') await renderVocab();
+      else await updateVocabCount();
+      if (interactive) {
+        const msg = res.updatedBooks ? ('同步完成，更新了 ' + res.updatedBooks + ' 本书进度') : '同步完成';
+        toast(msg);
+      }
+    } catch (e) {
+      const msg = (e && e.message) ? e.message : '同步失败';
+      updateSyncUI();
+      showSyncError(msg);
+      if (interactive) toast(msg);
+    } finally {
+      if (btn) btn.classList.remove('syncing');
+      if (nowBtn) { nowBtn.disabled = false; nowBtn.textContent = '立即同步'; }
+    }
   }
 
   /* ---------- 启动 ---------- */
@@ -1189,14 +1390,23 @@
     document.body.dataset.theme = settings.theme;
     /* 兑换码模块关闭时隐藏其全部 UI（入口/设置行/激活模态），便于调试与后续加功能 */
     if (!window.License || !License.enabled()) document.body.classList.add('no-license');
+    const boundFromHash = (typeof Sync !== 'undefined') ? Sync.checkHashToken() : false;
     try { bindAll(); } catch (e) { console.error('bindAll error', e); }
     try {
       syncSettingsUI();
       updateActivateStatus();
+      updateSyncUI();
     } catch (e) { console.error('ui-init error', e); }
     /* 授权检查：未激活提示试用剩余；试用耗尽弹激活模态（仅真实浏览器，测试环境不拦） */
     try { await initLicense(); } catch (e) { console.error('license init error', e); }
-    renderShelf();
+    await renderShelf();
+    /* 若已开启同步，启动时先静默拉取最新进度，再决定是否自动续读上次打开的书 */
+    if (typeof Sync !== 'undefined' && Sync.isConfigured()) {
+      try {
+        await runSync(false);
+        if (boundFromHash) toast('已通过链接自动绑定同步并拉取进度');
+      } catch (e) {}
+    }
     /* 自动恢复上次打开的书（需设置中开启「自动打开上一次看的书」） */
     try {
       const lastId = settings.lastBookId;

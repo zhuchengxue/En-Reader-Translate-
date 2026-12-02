@@ -73,7 +73,25 @@ const DB = (() => {
         resolve(list);
       };
       r.onerror = (e) => reject(e.target.error);
-    })
+    }),
+    /* 计算书籍二进制内容指纹（前 16 位十六进制 SHA-256；非安全上下文回退确定性采样哈希） */
+    async computeHash(buf) {
+      const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+      try {
+        if (window.crypto && crypto.subtle) {
+          const digest = await crypto.subtle.digest('SHA-256', bytes);
+          return Array.from(new Uint8Array(digest).slice(0, 8)).map(b => b.toString(16).padStart(2, '0')).join('');
+        }
+      } catch (e) {}
+      // 局域网 HTTP 等无 crypto.subtle 场景下的确定性回退：长度 + 均匀采样 FNV-1a
+      let h1 = 0x811c9dc5, h2 = 0x811c9dc5 ^ bytes.length;
+      const step = Math.max(1, Math.floor(bytes.length / 4096));
+      for (let i = 0; i < bytes.length; i += step) {
+        h1 = Math.imul(h1 ^ bytes[i], 0x01000193);
+        h2 = Math.imul(h2 ^ bytes[bytes.length - 1 - i], 0x01000193);
+      }
+      return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+    }
   };
 })();
 

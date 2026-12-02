@@ -81,10 +81,82 @@ async function handleGutenberg(req, res) {
   }
 }
 
+/* 本地开发用的 /api/state：与生产 functions/api/state.js 保持一致的 Bearer 鉴权 + LWW 合并逻辑，
+ * 持久化到 .workbuddy/state-dev.json（已在 .gitignore），方便本地/局域网多设备实测。 */
+const DEV_STATE_FILE = path.join(ROOT, '.workbuddy', 'state-dev.json');
+function loadDevStates() {
+  try { return JSON.parse(fs.readFileSync(DEV_STATE_FILE, 'utf8')); } catch (e) { return {}; }
+}
+function saveDevStates(map) {
+  try {
+    fs.mkdirSync(path.dirname(DEV_STATE_FILE), { recursive: true });
+    fs.writeFileSync(DEV_STATE_FILE, JSON.stringify(map), 'utf8');
+  } catch (e) {}
+}
+function emptyState() { return { version: 1, updatedAt: 0, books: {}, bookmarks: {}, vocab: {} }; }
+function itemTs(it) {
+  if (!it || typeof it !== 'object') return 0;
+  return Math.max(Number(it.updatedAt) || 0, Number(it.deletedAt) || 0, Number(it.addedAt) || 0);
+}
+function mergeStates(base, incoming) {
+  const out = emptyState();
+  const a = (base && typeof base === 'object') ? base : emptyState();
+  const b = (incoming && typeof incoming === 'object') ? incoming : emptyState();
+  for (const field of ['books', 'bookmarks', 'vocab']) {
+    const mapA = (a[field] && typeof a[field] === 'object') ? a[field] : {};
+    const mapB = (b[field] && typeof b[field] === 'object') ? b[field] : {};
+    for (const k of new Set([...Object.keys(mapA), ...Object.keys(mapB)])) {
+      const va = mapA[k], vb = mapB[k];
+      if (!va) out[field][k] = vb;
+      else if (!vb) out[field][k] = va;
+      else out[field][k] = itemTs(vb) >= itemTs(va) ? vb : va;
+    }
+  }
+  out.updatedAt = Math.max(Number(a.updatedAt) || 0, Number(b.updatedAt) || 0, Date.now());
+  return out;
+}
+async function handleState(req, res) {
+  const cors = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, PUT, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Content-Type': 'application/json',
+    'Cache-Control': 'no-store'
+  };
+  if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return; }
+  if (req.method !== 'GET' && req.method !== 'PUT') { res.writeHead(405, cors); res.end(JSON.stringify({ error: 'Method not allowed' })); return; }
+  const auth = req.headers.authorization || '';
+  const m = auth.match(/^Bearer\s+(.+)$/i);
+  const token = m ? m[1].trim() : '';
+  if (token.length < 8 || token.length > 128) {
+    res.writeHead(401, cors); res.end(JSON.stringify({ error: '同步口令无效（至少 8 位）' })); return;
+  }
+  const key = 'state:v1:' + createHash('sha256').update(token).digest('hex');
+  const store = loadDevStates();
+  const current = store[key] || emptyState();
+  if (req.method === 'GET') {
+    res.writeHead(200, cors); res.end(JSON.stringify(current)); return;
+  }
+  const raw = await readBody(req);
+  if (raw.length > 2 * 1024 * 1024) {
+    res.writeHead(413, cors); res.end(JSON.stringify({ error: '同步数据过大' })); return;
+  }
+  let incoming = null;
+  try { incoming = JSON.parse(raw); } catch (e) {}
+  if (!incoming || typeof incoming !== 'object') {
+    res.writeHead(400, cors); res.end(JSON.stringify({ error: '无效 JSON' })); return;
+  }
+  const merged = mergeStates(current, incoming);
+  store[key] = merged;
+  saveDevStates(store);
+  res.writeHead(200, cors); res.end(JSON.stringify(merged));
+}
+
 const srv = http.createServer(async (req, r) => {
   const p = decodeURIComponent(req.url.split('?')[0]);
   if (p === '/api/redeem') return handleRedeem(req, r);
   if (p === '/api/gutenberg') return handleGutenberg(req, r);
+  if (p === '/api/state') return handleState(req, r);
   let fp = path.normalize(path.join(ROOT, p === '/' ? '/index.html' : p));
   if (!fp.startsWith(ROOT) || !fs.existsSync(fp) || fs.statSync(fp).isDirectory()) { r.writeHead(404); r.end('nf'); return; }
   const st = fs.statSync(fp);
