@@ -31,6 +31,7 @@
 2. **EPUB iframe 全屏选区**：全屏模式下严禁在 EPUB iframe 内建立原生 `Selection`（会触发 Chrome 退出原生全屏），必须走 `window.__FS_ACTIVE` + `flashWord(..., 'stay')` 临时高亮，关闭弹层时调用 `Interaction.clearSentence()`。
 3. **PDF 文本层整词包裹**：`pdf.js` 会将单词拆为碎片 `<span>`，必须通过 `Interaction.wrapWords()` 包裹 `.w` 整词，且 `.textLayer .w` 保持 `position: static; display: inline`。
 4. **Service Worker 缓存边界**：`sw.js` 采用网络优先策略，仅缓存同源静态资源且只缓存 `res.ok`，绝不缓存 `/api/*` 响应。
+5. **`unwrapSpan` 严禁 `parent.normalize()`**：连续点击同段落第二个词时，`resolveHit` 先捕获新词的 `TextNode`/`Range`，随后 `onWordStart` 会还原上一个词的 span；若此时调用 `normalize()` 合并相邻文本节点，会把新词的 `TextNode` 从 DOM 分离并破坏 `Range`，导致 260ms 后的查词/句子翻译彻底失效。
 
 ## 发版流程
 

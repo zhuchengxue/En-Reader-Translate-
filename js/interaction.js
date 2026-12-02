@@ -182,13 +182,15 @@ const Interaction = (() => {
     return false;
   }
 
-  /* 把临时高亮 span 还原为纯文本并合并相邻文本节点（先保存 parent 再 removeChild，避免 parentNode 变 null） */
+  /* 把临时高亮 span 还原为纯文本。
+   * 关键：绝不能调用 parent.normalize()！因为点击同段落下一个词时，resolveHit 先拿到新词的
+   * TextNode 与 Range，随后 onWordStart 会 unwrap 上一个词的 span；若此时 normalize() 合并相邻
+   * 文本节点，会把新词的 hit.node 从 DOM 分离、offset 偏移，导致 260ms 后的 onWord/computeSentence 彻底失效！ */
   function unwrapSpan(span) {
     if (!span || !span.parentNode) return;
     const parent = span.parentNode;
     while (span.firstChild) parent.insertBefore(span.firstChild, span);
     parent.removeChild(span);
-    if (parent.normalize) parent.normalize();
   }
 
   /* 把 root 内所有文本节点按英文句末标点切成句子 span（供三阅读器朗读跟随文字共用，兼容 iframe）。
@@ -231,7 +233,6 @@ const Interaction = (() => {
         const parent = sp.parentNode;
         if (!parent) return;
         parent.replaceChild(doc.createTextNode(sp.textContent), sp);
-        if (parent.normalize) parent.normalize();
       });
     } catch (e) {}
   }

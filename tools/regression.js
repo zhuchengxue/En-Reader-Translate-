@@ -239,6 +239,40 @@ async function setClickMode(page, mode) {
   check('TXT 单击可翻译(代理快)', txtPopupOpen && /MOCK翻译/.test(txtDict), 'ms=' + (Date.now() - t0) + ' open=' + txtPopupOpen + ' body=' + txtDict.slice(0, 30));
   check('TXT 单击可发音', txtTTS > 0, 'TTS=' + txtTTS);
 
+  // 回归：同段落连续点击第二个单词（不能因 unwrapSpan 破坏兄弟文本节点而失效）
+  const txtPt2 = await page.evaluate(() => {
+    const p0 = document.querySelector('.txt-content p');
+    if (!p0) return null;
+    const w = document.createTreeWalker(p0, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = w.nextNode())) {
+      const m = n.nodeValue.match(/Great|Gatsby/i);
+      if (!m) continue;
+      const r = document.createRange();
+      r.setStart(n, m.index); r.setEnd(n, m.index + m[0].length);
+      const rect = r.getBoundingClientRect();
+      if (rect.width > 0) return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2), word: m[0] };
+    }
+    return null;
+  });
+  let secondClickOk = false;
+  if (txtPt2) {
+    await page.mouse.click(txtPt2.x, txtPt2.y);
+    const t2 = Date.now();
+    while (Date.now() - t2 < 8000) {
+      const st = await page.evaluate(() => ({
+        open: !document.querySelector('#dict-popup').classList.contains('hidden'),
+        word: document.querySelector('#dict-word').textContent,
+        body: document.querySelector('#dict-body').innerText
+      }));
+      if (st.open && st.word.toLowerCase() === txtPt2.word.toLowerCase() && /MOCK翻译/.test(st.body)) {
+        secondClickOk = true; break;
+      }
+      await page.waitForTimeout(120);
+    }
+  }
+  check('同段落连续点第二个词仍可翻译', secondClickOk, JSON.stringify(txtPt2));
+
   // 词典卡片位置稳定（不跳动）
   const pos1 = await page.evaluate(() => { const r = document.querySelector('#dict-popup').getBoundingClientRect(); return { top: Math.round(r.top), left: Math.round(r.left) }; });
   await page.waitForTimeout(1600);
