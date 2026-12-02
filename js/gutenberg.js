@@ -3,7 +3,7 @@
  * 数据来自 Gutendex（Project Gutenberg 的开放目录 API）。 */
 const Gutenberg = (() => {
   /* 仅允许这些受信任的公版书主机，避免代理被滥用来抓取任意外站 */
-  const ALLOW = ['gutendex.com', 'www.gutenberg.org', 'gutenberg.org', 'aleph.pglaf.org', 'gutenberg.reader.bible'];
+  const ALLOW = ['gutendex.com', 'www.gutenberg.org', 'gutenberg.org', 'gutenberg.pglaf.org', 'aleph.pglaf.org', 'gutenberg.nabasny.com', 'gutenberg.reader.bible'];
 
   function proxy(target) {
     return location.origin + '/api/gutenberg?url=' + encodeURIComponent(target);
@@ -19,22 +19,24 @@ const Gutenberg = (() => {
       ? '?search=' + encodeURIComponent(term.trim())
       : '?sort=download_count';
     const url = 'https://gutendex.com/books/' + q + '&page=' + page;
-    const res = await fetch(proxy(url), { signal: AbortSignal.timeout(15000) });
+    const res = await fetch(proxy(url), { signal: AbortSignal.timeout(25000) });
     if (!res.ok) throw new Error('搜索失败(' + res.status + ')');
     const data = await res.json();
     const results = (data.results || []).map(norm);
     return { results, next: !!data.next, count: data.count || 0 };
   }
 
-  /* 把 Gutendex 原始条目规整成统一结构 */
+  /* 把 Gutendex 原始条目规整成统一结构（封面也走同源代理，主站 503 时自动切镜像） */
   function norm(b) {
     const authors = (b.authors || []).map(a => fmtAuthor(a.name)).filter(Boolean);
+    const rawCover = b.cover || (b.formats && b.formats['image/jpeg']) || '';
+    const cover = rawCover && okHost(rawCover) ? proxy(rawCover) : rawCover;
     return {
       gid: b.id,
       title: Array.isArray(b.title) ? b.title.join(' / ') : (b.title || '未知书名'),
       authors,
       downloads: b.download_count || 0,
-      cover: b.cover || (b.formats && b.formats['image/jpeg']) || '',
+      cover,
       formats: b.formats || {}
     };
   }

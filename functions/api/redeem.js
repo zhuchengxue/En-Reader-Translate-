@@ -27,7 +27,10 @@ async function getPrivKey(env) {
 }
 
 function b64url(buf) {
-  return Buffer.from(buf).toString('base64url');
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 function normalizeCode(c) {
@@ -81,7 +84,7 @@ export async function onRequest(context) {
   try {
     const priv = await getPrivKey(env);
     const payload = { code, dev, iat: Date.now(), exp: Date.now() + TRIAL_MONTHS * 30 * 864e5 };
-    const data = b64url(Buffer.from(JSON.stringify(payload)));
+    const data = b64url(new TextEncoder().encode(JSON.stringify(payload)));
     const sig = await crypto.subtle.sign({ name: 'Ed25519' }, priv, new TextEncoder().encode(data));
     const token = data + '.' + b64url(sig);
     return new Response(JSON.stringify({ token }), { headers: { ...cors, 'Content-Type': 'application/json' } });

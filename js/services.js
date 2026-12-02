@@ -164,7 +164,7 @@ const Translator = (() => {
     return out;
   }
 
-  /* MyMemory：免费无 Key、CORS 可用（匿名 5000 词/日）。慢但稳，作兜底。 */
+  /* MyMemory：免费无 Key、CORS 可用（匿名 5000 词/日）。作公共兜底。 */
   async function viaMyMemory(text) {
     const url = 'https://api.mymemory.translated.net/get?q=' + enc(text.slice(0, 480)) + '&langpair=en|zh-CN';
     const res = await fetch(url, { signal: AbortSignal.timeout(7000) });
@@ -176,28 +176,15 @@ const Translator = (() => {
     return out;
   }
 
-  /* Lingva：代理 Google 翻译，免费、CORS 可用；部分网络偶尔不通，作并行备选提速。 */
-  async function viaLingva(text) {
-    const url = 'https://lingva.ml/api/v1/en/zh-CN/' + enc(text.slice(0, 480));
-    const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
-    if (!res.ok) throw new Error('lingva ' + res.status);
-    const data = await res.json().catch(() => ({}));
-    const out = data.translation || '';
-    if (!out) throw new Error('lingva empty');
-    return out;
-  }
-
   async function translate(text, proxyUrl) {
     const key = (text || '').trim();
     if (!key) return '';
     if (cache.has(key)) return cache.get(key);
     const tasks = [];
     /* 优先级：用户自建代理（最快最稳） > 同源内置 /api/translate（部署态默认可用）
-       > Lingva（Google 代理，常更快） > MyMemory（兜底）。
-       本地无 /api/translate 时该任务快速失败，自动回退。 */
+       > MyMemory（公共兜底）。不再直连已失效且缺 CORS 的 lingva.ml。 */
     if (proxyUrl) tasks.push(() => viaProxy(text, proxyUrl));
     tasks.push(() => viaSameOrigin(text));
-    tasks.push(() => viaLingva(text));
     tasks.push(() => viaMyMemory(text));
     /* 并行竞速：哪个翻译服务先返回有效结果就用哪个 */
     let out = '';

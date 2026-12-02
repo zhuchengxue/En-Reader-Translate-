@@ -36,9 +36,33 @@ function readBody(req) {
   return new Promise((res, rej) => { let b = ''; req.on('data', c => b += c); req.on('end', () => res(b)); req.on('error', rej); });
 }
 
-/* 古腾堡代理：浏览器直连 gutenberg.org 会被 CORS 拦截，故经同源代理取搜索结果与文件字节。
- * 仅放行受信任的公版书主机，防代理被滥用于抓取任意外站。 */
-const GUTEN_ALLOW = ['gutendex.com', 'www.gutenberg.org', 'gutenberg.org', 'aleph.pglaf.org', 'gutenberg.reader.bible'];
+/* 古腾堡代理：浏览器直连 gutenberg.org 会被 CORS 拦截；主站 503 维护时自动切官方高速镜像，
+ * 并优先拉取轻量无图 EPUB（pg<id>.epub，约 300-600KB），与生产 functions/api/gutenberg.js 一致。 */
+const GUTEN_ALLOW = ['gutendex.com', 'www.gutenberg.org', 'gutenberg.org', 'gutenberg.pglaf.org', 'aleph.pglaf.org', 'gutenberg.nabasny.com', 'gutenberg.reader.bible'];
+const GUTEN_MIRRORS = ['https://gutenberg.pglaf.org', 'https://gutenberg.nabasny.com', 'https://aleph.pglaf.org', 'https://www.gutenberg.org'];
+function buildGutenCandidates(target) {
+  const u = new URL(target);
+  if (u.hostname === 'gutendex.com') return [target];
+  const p = u.pathname;
+  const m = p.match(/\/(?:ebooks|cache\/epub)\/(\d+)/);
+  if (!m) return [target];
+  const id = m[1];
+  const list = [];
+  if (/\.epub/i.test(p)) {
+    for (const h of GUTEN_MIRRORS) list.push(`${h}/cache/epub/${id}/pg${id}.epub`);
+    for (const h of GUTEN_MIRRORS.slice(0, 3)) list.push(`${h}/cache/epub/${id}/pg${id}-images-3.epub`);
+    list.push(target);
+  } else if (/\.txt/i.test(p)) {
+    for (const h of GUTEN_MIRRORS) list.push(`${h}/cache/epub/${id}/pg${id}.txt`);
+    list.push(target);
+  } else if (/\.(?:jpe?g|png|webp)$/i.test(p) && p.startsWith('/cache/epub/')) {
+    for (const h of GUTEN_MIRRORS) list.push(`${h}${p}`);
+    list.push(target);
+  } else {
+    list.push(target);
+  }
+  return [...new Set(list)];
+}
 async function handleGutenberg(req, res) {
   const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, OPTIONS' };
   if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return; }
@@ -48,22 +72,23 @@ async function handleGutenberg(req, res) {
   try { host = new URL(target).hostname; } catch (e) { res.writeHead(400, cors); res.end('bad url'); return; }
   if (!GUTEN_ALLOW.includes(host)) { res.writeHead(403, cors); res.end('host not allowed'); return; }
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 30000);
+    const isSearch = host === 'gutendex.com';
+    const candidates = isSearch ? [target, target] : buildGutenCandidates(target);
+    const timeoutMs = isSearch ? 25000 : 15000;
     let r = null, lastErr = null;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (const url of candidates) {
       try {
-        r = await fetch(target, {
+        r = await fetch(url, {
           redirect: 'follow',
-          headers: { 'User-Agent': 'Mozilla/5.0 (compatible; EnReader/1.0)' },
-          signal: ctrl.signal
+          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' },
+          signal: AbortSignal.timeout(timeoutMs)
         });
-        if (r.ok) break;
+        if (r.ok && r.body) break;
         lastErr = new Error('upstream ' + r.status);
-      } catch (e) { lastErr = e; }
+        r = null;
+      } catch (e) { lastErr = e; r = null; }
     }
-    clearTimeout(timer);
-    if (!r || !r.ok) { res.writeHead((r && r.status) || 502, cors); res.end('upstream error: ' + (lastErr && lastErr.message)); return; }
+    if (!r || !r.ok) { res.writeHead(502, cors); res.end('upstream error: ' + (lastErr && lastErr.message)); return; }
     const ct = r.headers.get('content-type') || 'application/octet-stream';
     const len = r.headers.get('content-length');
     const headers = { ...cors, 'Content-Type': ct, 'Cache-Control': 'public, max-age=3600' };
@@ -72,7 +97,6 @@ async function handleGutenberg(req, res) {
       headers['Content-Length'] = len;
     }
     res.writeHead(200, headers);
-    /* 流式透传响应体：直接管道上游字节，避免大文件在内存里缓冲 */
     const nodeStream = Readable.fromWeb(r.body);
     nodeStream.on('error', () => { try { res.destroy(); } catch (e) {} });
     nodeStream.pipe(res);
