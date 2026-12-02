@@ -399,6 +399,23 @@ async function setClickMode(page, mode) {
   const pdfPopupOpen = await page.evaluate(() => !document.querySelector('#dict-popup').classList.contains('hidden'));
   check('PDF 单击可翻译', pdfPopupOpen && /MOCK翻译/.test(pdfDict), 'open=' + pdfPopupOpen + ' body=' + pdfDict.slice(0, 24));
 
+  // PDF 回归：先触发书签（初始化稀疏 _pageTexts）再书内搜索，不得崩且能命中
+  await page.keyboard.press('Escape'); await page.waitForTimeout(200);
+  await page.evaluate(() => document.querySelector('#btn-bookmark').click());
+  await page.waitForTimeout(250);
+  await page.evaluate(() => document.querySelector('#btn-bm-add').click());
+  await page.waitForTimeout(400);
+  await page.evaluate(() => document.querySelector('#btn-bm-close').click());
+  await page.waitForTimeout(200);
+  await page.evaluate(() => document.querySelector('#btn-search').click());
+  await page.waitForTimeout(250);
+  await page.fill('#search-input', 'the');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.search-hit', { timeout: 8000 }).catch(() => {});
+  const pdfSearchHits = await page.$$eval('.search-hit', els => els.length);
+  check('PDF 书签后搜索不崩溃且命中', pdfSearchHits > 0, 'hits=' + pdfSearchHits);
+  await page.keyboard.press('Escape'); await page.waitForTimeout(200);
+
   // 持久化：刷新后仍在书中（不关闭）
   await page.evaluate(() => { const s = JSON.parse(localStorage.getItem('en-reader-settings')||'{}'); s.autoResumeBook = true; localStorage.setItem('en-reader-settings', JSON.stringify(s)); });
   await page.reload(); await page.waitForTimeout(2500); await waitLoading();
@@ -483,7 +500,7 @@ async function setClickMode(page, mode) {
   }
   await mctx.close();
 
-  // 同步功能已移除；返回书架前关闭「自动恢复上次看的书」，避免 reload 后自动进阅读视图干扰后续用例
+  // 返回书架前关闭「自动恢复上次看的书」，避免 reload 后自动进阅读视图干扰后续用例
   await page.evaluate(() => { const s = JSON.parse(localStorage.getItem('en-reader-settings') || '{}'); s.autoResumeBook = false; localStorage.setItem('en-reader-settings', JSON.stringify(s)); });
   await page.goto(BASE); await page.waitForTimeout(800); // 回到书架
 
@@ -492,10 +509,23 @@ async function setClickMode(page, mode) {
    * 退出原生全屏（文档切换），导致顶/底栏重新出现。修复后全屏下改用 flash span
    * 高亮整句、不再建真实选区。这里用 window.__FS_ACTIVE 模拟全屏态来验证修复路径。
    * 先在主文档(TXT)验证修复逻辑，再针对 EPUB(iframe) 验证「不在 iframe 建真实选区」。 */
-  // 确保主页面处于阅读视图（同步测试后可能停在书架）
+  // 确保主页面处于阅读视图
   await page.evaluate(() => { const c = [...document.querySelectorAll('#shelf-grid .book-card')].find(x => x.querySelector('.book-name') && /Gatsby/i.test(x.querySelector('.book-name').textContent)); c && c.click(); });
   await page.waitForSelector('#reader-container .txt-content, #reader-container .txt-viewport', { timeout: 10000 }).catch(() => {});
   await page.waitForTimeout(800);
+
+  // TXT 回归：翻页后缩放窗口，阅读位置应保持（章节与多页页码均不跳回开头）
+  await page.setViewportSize({ width: 520, height: 500 });
+  await page.waitForTimeout(350);
+  await page.evaluate(() => { document.querySelector('#btn-next').click(); });
+  await page.waitForTimeout(250);
+  const labelBeforeResize = await page.$eval('#page-label', el => el.textContent);
+  await page.setViewportSize({ width: 560, height: 500 });
+  await page.waitForTimeout(450);
+  const labelAfterResize = await page.$eval('#page-label', el => el.textContent);
+  check('TXT 翻页后 resize 保持阅读位置', labelAfterResize === labelBeforeResize, JSON.stringify({ before: labelBeforeResize, after: labelAfterResize }));
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.waitForTimeout(400);
   // 设为「单击单词 → 翻译句子」并模拟全屏态
   await setClickMode(page, 'sentence');
   await page.evaluate(() => {
@@ -557,8 +587,8 @@ async function setClickMode(page, mode) {
     check('全屏态不再建立真实选区(避免退出全屏)', fsState.realSel === 0, 'realSel=' + fsState.realSel);
     check('全屏态顶/底栏保持隐藏', fsState.chromeHidden, JSON.stringify(fsState));
     check('全屏态整句以 flash span 高亮', fsState.flashSpan && !fsState.waIsTitle, JSON.stringify(fsState));
-    // 关闭弹层应清掉 flash 高亮
-    await page.evaluate(() => { document.querySelector('#sent-popup').classList.remove('open'); if (typeof Interaction !== 'undefined') Interaction.clearSentence(); });
+    // 点击弹层关闭按钮应清掉全屏 flash 高亮
+    await page.evaluate(() => { const b = document.querySelector('#sent-close'); if (b) b.click(); });
     await page.waitForTimeout(200);
     const cleared = await page.evaluate(() => ({
       selOk: (window.getSelection() ? window.getSelection().rangeCount : 0) === 0,
@@ -610,6 +640,24 @@ async function setClickMode(page, mode) {
     document.body.classList.remove('fs-active', 'chrome-hidden');
   });
   await setClickMode(page, 'both');
+
+  // 删除图书应级联清理该书的孤儿书签
+  await page.evaluate(() => { const b = document.querySelector('#btn-back'); if (b) b.click(); });
+  await page.waitForTimeout(400);
+  const delBmCheck = await page.evaluate(async () => {
+    const books = await DB.getAll('books');
+    const pdfBook = books.find(b => b.type === 'pdf');
+    if (!pdfBook) return { ok: false, reason: 'no pdf' };
+    const before = (await DB.getBookmarks(pdfBook.id)).length;
+    const cards = [...document.querySelectorAll('#shelf-grid .book-card')];
+    const card = cards.find(c => c.querySelector('.book-name') && c.querySelector('.book-name').textContent === pdfBook.title);
+    if (!card) return { ok: false, reason: 'no card' };
+    card.querySelector('.book-del').click();
+    await new Promise(r => setTimeout(r, 400));
+    const after = (await DB.getBookmarks(pdfBook.id)).length;
+    return { ok: before >= 1 && after === 0, before, after };
+  });
+  check('删书级联清理孤儿书签', delBmCheck.ok, JSON.stringify(delBmCheck));
 
   await browser.close();
   srv.close(); proxy.close();

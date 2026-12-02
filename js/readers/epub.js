@@ -90,7 +90,7 @@ class EpubReader {
       const doc = contents.document;
       /* 注入瞬时高亮样式（点击单词的 .w-active 由 Interaction.flashWord 临时创建，无需常驻 span） */
       const st = doc.createElement('style');
-      st.textContent = '.w-active{background:rgba(59,130,246,.22);border-radius:2px}.w-sound-only{background:rgba(37,99,235,.30);border-radius:2px}.w-stay{background:rgba(59,130,246,.22);box-shadow:0 0 0 1px #3b82f6;border-radius:2px}.tts-hl{background:rgba(59,130,246,.24);border-radius:2px}.tts-cur{background:rgba(37,99,235,.55)!important;color:#fff!important;border-radius:3px}.tts-word{}body{padding-left:16px!important;padding-right:16px!important}';
+      st.textContent = '.w-active{background:rgba(59,130,246,.22);border-radius:2px}.w-sound-only{background:rgba(37,99,235,.30);border-radius:2px}.w-stay{background:rgba(59,130,246,.22);box-shadow:0 0 0 1px #3b82f6;border-radius:2px}.tts-hl{background:rgba(59,130,246,.24);border-radius:2px}.tts-cur{background:rgba(37,99,235,.55)!important;color:#fff!important;border-radius:3px}body{padding-left:16px!important;padding-right:16px!important}';
       doc.head.appendChild(st);
       const offsetFn = () => {
         try {
@@ -148,6 +148,10 @@ class EpubReader {
 
   /* ---------- 书签 / 朗读 ---------- */
   getLocation() { return { cfi: this.currentCfi }; }
+  isLocationReady() { return !!this.currentCfi; }
+  canAdvance() { return true; } // EPUB 总是可尝试翻页，到末页由连续朗读重复检测停止
+  get advanceDelayMs() { return 450; }
+  get retryDelayMs() { return 400; }
 
   /* 书签要保留「标题 + 文字」：标题取当前章节名（relocated 时记录），文字取当前屏首块 */
   getBookmarkContext() {
@@ -189,13 +193,13 @@ class EpubReader {
       if (!contents || !contents.length) return segs;
       const doc = contents[0].document;
       const win = contents[0].window;
-      if (window.cleanupTtsSpans) cleanupTtsSpans(doc.body, doc);
+      if (typeof Interaction !== 'undefined') Interaction.cleanupTtsSpans(doc.body, doc);
       const blocks = doc.body.querySelectorAll('p, li, h1, h2, h3, h4, blockquote, div');
       for (const el of blocks) {
         const r = el.getBoundingClientRect();
         if (!(r.width && r.bottom > 0 && r.top < win.innerHeight)) continue;
         if (el.children.length && el.querySelector('p, li')) continue; // 跳过含块级子元素的容器
-        const spans = window.buildSentenceSpans ? buildSentenceSpans(el, doc) : [];
+        const spans = typeof Interaction !== 'undefined' ? Interaction.buildSentenceSpans(el, doc) : [];
         for (const s of spans) segs.push({ text: (s.textContent || '').trim(), nodes: [s] });
       }
     } catch (e) {}

@@ -5,11 +5,11 @@ class PdfReader {
     this.buffer = buffer;
     this.pageMode = opts.pageMode || 'single';
     this.pageAnim = opts.pageAnim || 'slide';
-    this.handlers = opts.handlers || {};
     this.onProgress = null;
     this.page = 1;
     this.rendering = false;
     this._dirty = false;
+    this._destroyed = false;
     this._key = null;
     this._rz = null;
     this._cache = new Map();       // 已渲染页位图（ImageBitmap），key=页码:DPR:scale
@@ -181,6 +181,7 @@ class PdfReader {
 
   async _warmBitmaps(nums, boxW, boxH, slotW, dpr) {
     for (const num of nums) {
+      if (this._destroyed || !this.doc) return;
       try {
         const page = await this.doc.getPage(num);
         const base = page.getViewport({ scale: 1 });
@@ -236,6 +237,10 @@ class PdfReader {
 
   /* ---------- 书签 / 朗读 ---------- */
   getLocation() { return { page: this.page }; }
+  isLocationReady() { return true; }
+  canAdvance() { return this.page < this.total; }
+  get advanceDelayMs() { return 400; }
+  get retryDelayMs() { return 250; }
 
   /* 书签要保留「标题 + 文字」：标题取页码，文字取本页文本（异步提取，调用方 await） */
   async getBookmarkContext() {
@@ -300,19 +305,9 @@ class PdfReader {
     const q = String(query || '').toLowerCase();
     const out = [];
     if (!q || !this.doc) return out;
-    if (!this._pageTexts) {
-      const texts = new Array(this.total);
-      for (let p = 1; p <= this.total; p++) {
-        try {
-          const page = await this.doc.getPage(p);
-          const tc = await page.getTextContent();
-          texts[p - 1] = tc.items.map(i => i.str).join(' ').replace(/\s+/g, ' ');
-        } catch (e) { texts[p - 1] = ''; }
-      }
-      this._pageTexts = texts;
-    }
     for (let p = 1; p <= this.total; p++) {
-      const text = this._pageTexts[p - 1];
+      const text = await this._pageText(p);
+      if (!text) continue;
       const lower = text.toLowerCase();
       let idx = lower.indexOf(q);
       while (idx !== -1) {
@@ -360,7 +355,13 @@ class PdfReader {
   setTheme() { /* 通过 CSS filter 处理 */ }
   onResize() { clearTimeout(this._rz); this._rz = setTimeout(() => this.render(), 200); }
   destroy() {
+    this._destroyed = true;
+    clearTimeout(this._rz);
+    for (const bmp of this._cache.values()) {
+      if (bmp && bmp.close) { try { bmp.close(); } catch (e) {} }
+    }
     try { this.doc && this.doc.destroy(); } catch (e) {}
+    this.doc = null;
     this._cache.clear(); this._cacheOrder.length = 0;
     this._tlCache.clear(); this._tlOrder.length = 0;
     this.container.innerHTML = '';

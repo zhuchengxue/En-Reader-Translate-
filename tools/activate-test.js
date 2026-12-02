@@ -76,7 +76,7 @@ function check(name, cond, extra) {
   await page.waitForTimeout(300);
   const bannerHidden = await page.$eval('#trial-banner', el => el.classList.contains('hidden'));
   check('激活后试用条隐藏', bannerHidden, { bannerHidden });
-  const activated = await page.evaluate(() => window.License && License.isActivated());
+  const activated = await page.evaluate(async () => !!(window.License && await License.isActivated()));
   check('License.isActivated()=true', activated === true, { activated });
 
   // 刷新后保持激活
@@ -84,7 +84,7 @@ function check(name, cond, extra) {
   await page.waitForSelector('#file-input', { state: 'attached' });
   await page.waitForTimeout(500);
   const bannerHidden2 = await page.$eval('#trial-banner', el => el.classList.contains('hidden'));
-  const activated2 = await page.evaluate(() => window.License && License.isActivated());
+  const activated2 = await page.evaluate(async () => !!(window.License && await License.isActivated()));
   check('刷新后仍激活', activated2 === true && bannerHidden2, { activated2, bannerHidden2 });
 
   await browser.close();

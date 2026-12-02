@@ -119,6 +119,18 @@ function check(name, ok, extra) {
   await page.keyboard.press('Escape');
   await page.waitForTimeout(300);
 
+  /* ---- TXT 多页翻页后 resize 保持阅读位置 ---- */
+  await page.click('#btn-next');
+  await page.click('#btn-next');
+  await page.waitForTimeout(250);
+  const beforeResize = await page.$eval('#page-label', el => el.textContent);
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await page.waitForTimeout(400);
+  const afterResize = await page.$eval('#page-label', el => el.textContent);
+  check('TXT 多页翻页后 resize 不跳回第 1 页', !/· 1\//.test(afterResize), beforeResize + ' -> ' + afterResize);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.waitForTimeout(300);
+
   /* ---- 统计行 ---- */
   await page.evaluate(() => {
     localStorage.setItem('en-reader-stats', JSON.stringify({ '2026-07-20': 4000, '2026-07-27': 300 }));

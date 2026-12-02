@@ -1,6 +1,6 @@
 # 英文原版书阅读器 (English E-book Reader)
 
-隐私优先的英文原版书阅读器，对标微信读书的学英语体验。支持 TXT / EPUB / PDF 三格式，单击查词、双击整句翻译、书内全文搜索、排版设置、离线可用。默认情况下书籍与学习数据只存在你自己的浏览器里。
+隐私优先的英文原版书阅读器，对标微信读书的学英语体验。支持 TXT / EPUB / PDF 三格式，单击查词/翻译整句、书内全文搜索、书签与连续朗读、排版设置、离线可用。书籍与学习数据全部保存在你自己的浏览器里。
 
 ## 快速开始
 
@@ -24,10 +24,10 @@ npm test
 ## 主要功能
 
 - **三格式阅读**：TXT 多列分页 / EPUB（epub.js）/ PDF（pdf.js）
-- **单击查词**：Free Dictionary 释义 + 音标 + 真人发音（Web Speech API）
-- **双击整句翻译**：默认 MyMemory / Lingva，可配自建 Cloudflare Worker 代理
-- **书内全文搜索**：Ctrl/F 唤起，结果高亮跳转（上限 200 条）
-- **排版设置**：行距 + 版心宽度；明暗主题；阅读统计
+- **单击查词与整句翻译**：Free Dictionary 释义 + 音标 + 真人发音（Web Speech API）；可在设置中切换「单击单词 → 翻译句子」模式，双击仅选中整句
+- **连续朗读与书签**：从当前屏幕开始逐句/逐词高亮跟随朗读并自动翻页；命名书签保留章节与摘录
+- **书内全文搜索**：Ctrl+F 唤起，结果高亮跳转（上限 200 条）
+- **排版与全屏**：字号 / 行距 / 版心宽度 / 翻页动画 / 三主题 / 沉浸式全屏（F 键）
 - **古腾堡书城**：内置公版书目录，一键下载入库（数据仍只存本地）
 - **离线可用**：Service Worker + 版本守卫自动清理旧缓存
 
@@ -48,20 +48,20 @@ npm test
 index.html            入口页面
 css/style.css         样式
 js/                   app.js(主控) db.js(存储) services.js(翻译查词) interaction.js(取词)
-                      gutenberg.js(书城) readers/(txt/epub/pdf) license.js(授权)
+                      tts-controller.js(朗读) popups.js(弹层) gutenberg.js(书城)
+                      readers/(txt/epub/pdf) license.js(授权)
 vendor/               epub.js / pdf.js / jszip
 functions/api/        Cloudflare Pages：翻译 / 兑换 / 古腾堡代理
 worker/               独立翻译 Worker（可选）
-samples/ tools/       测试样本 / 回归与本地服务器
+samples/ tools/       测试样本 / 回归、发版与本地服务器
 sw.js manifest.json   Service Worker 离线壳 / PWA
+ARCHITECTURE.md       架构说明与浏览器红线
 ```
 
 ## 隐私
 
-默认情况下，书籍、书签、生词和设置只存在于你的浏览器。翻译 / 查词会把所选文本发送给公共 API 或你配置的代理。
-
-只有主动设置跨设备同步密钥后，书籍文件、书架元数据、生词和阅读进度才会上传到部署者配置的 Cloudflare KV。同步密钥至少 16 位，通过请求头发送；服务端只以其 SHA-256 哈希作为存储键。同步内容目前未做端到端加密，因此不应在不受信任的部署上启用。
+书籍、书签、生词和设置全部保存在你自己的浏览器（IndexedDB / localStorage），不上传云端。翻译 / 查词会把所选文本发送给内置代理、公共 API 或你配置的自建代理。
 
 ---
 
-当前版本 `2026-07-30.56`。若遇按钮无响应，点书架「设置 → 运行自检」看前端版本是否一致；不一致即浏览器在跑旧缓存，硬刷新 Ctrl+Shift+R 即可。
+当前版本 `2026-07-30.58`。若遇按钮无响应，点阅读器「设置 → 运行自检」看前端版本是否一致；不一致即浏览器在跑旧缓存，硬刷新 Ctrl+Shift+R 即可。

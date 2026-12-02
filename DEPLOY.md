@@ -43,7 +43,7 @@
 2. 这一步要拖**文件夹里面的内容**，不要拖 `英文网页阅读器` 这个文件夹本身
    （否则会再套一层目录，导致 `index.html` 不在根）。
    即：打开 `英文网页阅读器` 文件夹，把里面的 `index.html`、`js/`、`css/`、`functions/` 等一起选中拖进去。
-   - 会自动忽略 `.workbuddy/`、`tools/`、`worker/`、`*.bat`（见 `.gitignore`）。
+   - 上传时注意排除 `.workbuddy/`、`node_modules/`、`tools/`、`worker/`、`*.bat`（仅需部署静态资源与 `functions/`）。
 3. 构建命令留空，输出目录留空（纯静态）。
 4. 点 **部署**。完成后得到 `https://<项目名>.pages.dev`。
 
@@ -94,6 +94,6 @@ npx wrangler pages deploy . --project-name en-reader
 
 ## 验证部署成功
 
-- 打开 `*.pages.dev`，导入一本英文书，单击单词应出中文释义，双击句子应出中文译文。
+- 打开 `*.pages.dev`，导入一本英文书，单击单词应出中文释义；在设置中把「单击单词」切为「翻译句子」后单击单词应出中文译文。
 - 无需任何设置，翻译即可用（走内置 `/api/translate`）。
 - 用手机或其他电脑打开同一个链接也能用，互不干扰。

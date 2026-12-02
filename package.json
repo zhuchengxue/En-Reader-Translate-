@@ -6,6 +6,7 @@
   "scripts": {
     "test": "node tools/regression.js",
     "test:license": "node tools/license-test.js",
+    "bump": "node tools/bump-version.js",
     "start": "node tools/serve.js"
   },
   "devDependencies": {

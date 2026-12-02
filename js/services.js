@@ -47,19 +47,17 @@ const TTS = (() => {
     };
   }
 
-  /* opts: 支持三种形式（向后兼容旧调用）
-   *  - 函数 onEnd：朗读结束（或出错）回调，连续朗读靠它自动翻页
-   *  - 布尔 isRetry：仅用于预热重试（不再预热时二次预热）
-   *  - 对象 { onEnd, onBoundary, retry }
-   *    onBoundary(charIndex): 朗读到某个词时触发（Web Speech 的 word boundary 事件），
-   *    用于「朗读跟随文字」——把 charIndex 映射到当前词并高亮。部分嗓音/平台不触发，
-   *    此时由调用方保留句子级高亮作为兜底（不回归）。 */
+  /* opts: { onEnd, onBoundary, retry }
+   *  - onEnd: 朗读结束（或出错）回调，连续朗读靠它自动翻页
+   *  - onBoundary(charIndex): 朗读到某个词时触发（word boundary 事件），
+   *    用于「朗读跟随文字」；部分嗓音/平台不触发时由调用方保留句子级高亮兜底
+   *  - retry: 内部预热重试标记，避免二次预热 */
   function speak(text, rate, opts) {
     if (!('speechSynthesis' in window) || !text) return;
-    let onEnd = null, onBoundary = null, isRetry = false;
-    if (typeof opts === 'function') onEnd = opts;
-    else if (typeof opts === 'boolean') isRetry = opts;
-    else if (opts && typeof opts === 'object') { onEnd = opts.onEnd || null; onBoundary = opts.onBoundary || null; isRetry = !!opts.retry; }
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const onEnd = o.onEnd || null;
+    const onBoundary = o.onBoundary || null;
+    const isRetry = !!o.retry;
     /* 冷启动时浏览器会吞掉首次合成：先预热嗓音，就绪后再播 */
     if (!warmed && !isRetry) {
       loadVoices();
@@ -130,11 +128,6 @@ const Dict = (() => {
 /* ---------- 翻译（多链路竞速，优先快且稳的路径） ---------- */
 const Translator = (() => {
   const cache = hydrateCache('en-reader-trans');
-  /* 启动时清理历史误缓存的 mock 翻译（tools/serve.js 旧版污染过 /api/translate） */
-  for (const [k, v] of cache) {
-    if (typeof v === 'string' && /^MOCK翻译/.test(v)) cache.delete(k);
-  }
-  persistCache('en-reader-trans', cache, 1500);
   const enc = encodeURIComponent;
 
   /* 用户自建代理（settings.translateProxy）。POST {text,from,to} -> {translatedText}。
@@ -197,13 +190,7 @@ const Translator = (() => {
   async function translate(text, proxyUrl) {
     const key = (text || '').trim();
     if (!key) return '';
-    if (cache.has(key)) {
-      const cached = cache.get(key);
-      /* 旧版 serve.js 曾误带 mock /api/translate，浏览器可能缓存了“MOCK翻译:原文”。
-       * 检测到 mock 残留时丢弃，重新走真实翻译链路。 */
-      if (typeof cached === 'string' && !/^MOCK翻译/.test(cached)) return cached;
-      cache.delete(key);
-    }
+    if (cache.has(key)) return cache.get(key);
     const tasks = [];
     /* 优先级：用户自建代理（最快最稳） > 同源内置 /api/translate（部署态默认可用）
        > Lingva（Google 代理，常更快） > MyMemory（兜底）。
@@ -224,8 +211,11 @@ const Translator = (() => {
       })));
     } catch (e) { out = ''; }
     if (!out) out = '（翻译服务暂不可用或已达每日限额。可在「设置 → 翻译代理」填入自建代理获得稳定快速的翻译）';
-    if (cache.size < 2000) cache.set(key, out);
-    if (out && !out.startsWith('（翻译服务')) persistCache('en-reader-trans', cache, 1500);
+    const isReal = out && !out.startsWith('（翻译服务') && !/^MOCK翻译/.test(out);
+    if (isReal && cache.size < 2000) {
+      cache.set(key, out);
+      persistCache('en-reader-trans', cache, 1500);
+    }
     return out;
   }
 
@@ -237,7 +227,6 @@ const Translator = (() => {
     } else {
       fire(location.origin + '/api/translate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'hi', from: 'en', to: 'zh-CN' }) });
       fire('https://api.mymemory.translated.net/get?q=hi&langpair=en|zh-CN');
-      fire('https://lingva.ml/api/v1/en/zh-CN/hi');
     }
   }
 

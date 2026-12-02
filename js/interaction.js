@@ -182,12 +182,58 @@ const Interaction = (() => {
     return false;
   }
 
-  /* 把 flash 高亮 span 还原为纯文本（与 showDict 的 unwrap 逻辑一致） */
-  function unflash(span) {
+  /* 把临时高亮 span 还原为纯文本并合并相邻文本节点（先保存 parent 再 removeChild，避免 parentNode 变 null） */
+  function unwrapSpan(span) {
     if (!span || !span.parentNode) return;
-    while (span.firstChild) span.parentNode.insertBefore(span.firstChild, span);
-    span.parentNode.removeChild(span);
-    if (span.parentNode && span.parentNode.normalize) span.parentNode.normalize();
+    const parent = span.parentNode;
+    while (span.firstChild) parent.insertBefore(span.firstChild, span);
+    parent.removeChild(span);
+    if (parent.normalize) parent.normalize();
+  }
+
+  /* 把 root 内所有文本节点按英文句末标点切成句子 span（供三阅读器朗读跟随文字共用，兼容 iframe）。
+   * 不依赖 lookbehind，旧版移动端浏览器也能跑。 */
+  function buildSentenceSpans(root, doc) {
+    const spans = [];
+    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode(n) {
+        if (!n.nodeValue || !n.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        const p = n.parentElement;
+        if (p && (p.tagName === 'SCRIPT' || p.tagName === 'STYLE')) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    const tns = [];
+    while (walker.nextNode()) tns.push(walker.currentNode);
+    for (const tn of tns) {
+      const text = tn.nodeValue;
+      const parts = text.split(/([^.!?]+[.!?]+["')\]]*)/g).map(s => s.trim()).filter(Boolean);
+      const sentences = parts.length ? parts : [text.trim()];
+      const parent = tn.parentNode;
+      const frag = doc.createDocumentFragment();
+      for (const s of sentences) {
+        const span = doc.createElement('span');
+        span.className = 'tts-sent';
+        span.textContent = s + ' ';
+        frag.appendChild(span);
+        spans.push(span);
+      }
+      parent.replaceChild(frag, tn);
+    }
+    return spans;
+  }
+
+  /* 朗读前先清掉上一轮的句子 span，避免重复包裹导致嵌套 */
+  function cleanupTtsSpans(root, doc) {
+    if (!root) return;
+    try {
+      root.querySelectorAll('.tts-sent').forEach(sp => {
+        const parent = sp.parentNode;
+        if (!parent) return;
+        parent.replaceChild(doc.createTextNode(sp.textContent), sp);
+        if (parent.normalize) parent.normalize();
+      });
+    } catch (e) {}
   }
 
   let sentenceFlashSpan = null;
@@ -202,7 +248,7 @@ const Interaction = (() => {
     if (!c || !c.range) return null;
     if (isFullscreenActive()) {
       try {
-        if (sentenceFlashSpan) unflash(sentenceFlashSpan);
+        if (sentenceFlashSpan) unwrapSpan(sentenceFlashSpan);
         const span = flashWord(c.range, doc, 'stay');
         sentenceFlashSpan = span;
         return span;
@@ -218,7 +264,7 @@ const Interaction = (() => {
 
   /* 清除整句高亮：还原 flash span（全屏）并移除真实选区（非全屏） */
   function clearSentence() {
-    if (sentenceFlashSpan) { try { unflash(sentenceFlashSpan); } catch (e) {} sentenceFlashSpan = null; }
+    if (sentenceFlashSpan) { try { unwrapSpan(sentenceFlashSpan); } catch (e) {} sentenceFlashSpan = null; }
     clearSelection();
   }
 
@@ -234,7 +280,7 @@ const Interaction = (() => {
         if (r && (r.width || r.height)) return r;
       }
     } catch (e) {}
-    try { return null; } catch (e) { return null; }
+    return null;
   }
 
   /* 点击单词的瞬时高亮：只临时包住这一个词，650ms 后还原。
@@ -250,14 +296,7 @@ const Interaction = (() => {
       range.insertNode(span);
       if (duration === 'stay') return span;
       const ms = typeof duration === 'number' ? duration : 650;
-      setTimeout(() => {
-        try {
-          if (!span.parentNode) return;
-          while (span.firstChild) span.parentNode.insertBefore(span.firstChild, span);
-          span.parentNode.removeChild(span);
-          if (span.parentNode.normalize) span.parentNode.normalize();
-        } catch (e) {}
-      }, ms);
+      setTimeout(() => { try { unwrapSpan(span); } catch (e) {} }, ms);
       return span;
     } catch (e) { return null; }
   }
@@ -273,18 +312,6 @@ const Interaction = (() => {
   const CHROME_SEL = 'button,input,textarea,select,a,label,.reader-top,.reader-bottom,.settings-panel,.search-panel,.dict-popup,.sent-popup,.toc-drawer,.diag-panel,.proxy-help-panel,.shelf-header,.sub-header,.book-card,.vocab-item';
   function inChrome(target) {
     return !!(target && target.closest && target.closest(CHROME_SEL));
-  }
-
-  /* 空白区域判定：点击段落间隙、页边距、列间等容器本身时，caretRangeFromPoint
-   * 常会落到相邻文本节点造成误翻译。若 target 是阅读容器（div/section/body/html），
-   * 直接视为空白，走 onBlank（翻页/呼出工具栏）。 */
-  const BLANK_HOSTS = '.reader-container,.txt-viewport,.txt-content,.epub-holder,.pdf-stage';
-  const BLANK_TAGS = new Set(['div', 'section', 'article', 'aside', 'main', 'body', 'html']);
-  function isBlankArea(target) {
-    if (!target || !target.closest) return false;
-    const tag = (target.tagName || '').toLowerCase();
-    if (!BLANK_TAGS.has(tag)) return false;
-    return !!target.closest(BLANK_HOSTS);
   }
 
   function attach(doc, offsetFn, handlers) {
@@ -441,5 +468,5 @@ const Interaction = (() => {
     } catch (e) {}
   }
 
-  return { wrapWords, wordAtPoint, resolveHit, sentenceOf, selectSentence, computeSentence, flashWord, clearSelection, clearSentence, isFullscreenActive, attach };
+  return { wrapWords, wordAtPoint, resolveHit, sentenceOf, selectSentence, computeSentence, flashWord, unwrapSpan, buildSentenceSpans, cleanupTtsSpans, clearSelection, clearSentence, isFullscreenActive, attach };
 })();

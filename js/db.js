@@ -54,6 +54,18 @@ const DB = (() => {
     /* 书签：按书聚合（store 仅 bookmarks，按 bookId 在 JS 端过滤并排序） */
     addBookmark: (bm) => tx('bookmarks', 'readwrite', s => s.put(bm)),
     delBookmark: (id) => tx('bookmarks', 'readwrite', s => s.delete(id)),
+    delBookmarksByBook: (bookId) => new Promise((resolve, reject) => {
+      const t = db.transaction('bookmarks', 'readwrite');
+      const s = t.objectStore('bookmarks');
+      const req = s.getAll();
+      req.onsuccess = () => {
+        for (const bm of (req.result || [])) {
+          if (bm.bookId === bookId) s.delete(bm.id);
+        }
+      };
+      t.oncomplete = () => resolve();
+      t.onerror = (e) => reject(e.target.error);
+    }),
     getBookmarks: (bookId) => new Promise((resolve, reject) => {
       const r = db.transaction('bookmarks').objectStore('bookmarks').getAll();
       r.onsuccess = () => {
@@ -68,7 +80,7 @@ const DB = (() => {
 /* localStorage 设置 */
 const Settings = (() => {
   const KEY = 'en-reader-settings';
-  const defaults = { theme: 'light', fontSize: 18, lineHeight: 1.9, marginSize: 'medium', clickMode: 'both', pageMode: 'single', pageAnim: 'slide', translateProxy: '', lastBookId: '', dictLang: 'both', persistLookup: false, autoResumeBook: true };
+  const defaults = { theme: 'light', fontSize: 18, lineHeight: 1.9, marginSize: 'medium', clickMode: 'both', pageMode: 'single', pageAnim: 'slide', translateProxy: '', lastBookId: '', dictLang: 'both', autoResumeBook: true };
   let cache = null;
   return {
     get() {
@@ -104,7 +116,6 @@ const Stats = (() => {
       for (const k in s) sec += s[k] || 0;
       return Math.floor(sec / 60);
     },
-    activeDays() { const s = load(); let n = 0; for (const k in s) if (s[k] > 0) n++; return n; },
     streakDays() {
       const s = load(); let n = 0; const d = new Date();
       for (;;) {

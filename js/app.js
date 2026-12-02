@@ -1,88 +1,25 @@
 /* 主控逻辑：书架 / 导入 / 阅读 / 生词本 / 设置 / 统计 */
 (() => {
-  const APP_VER = '2026-07-30.57'; // 前端版本号：诊断面板可见 + index.html 版本守卫比对
-  window.APP_VER = APP_VER; // 暴露给 index.html 内联守卫脚本做版本一致性校验
-  /* 同步功能已移除（v2026-07-30.57 起）。保留一个空壳以防任何遗留引用报错；
-   * 所有方法都是 no-op，不发起任何网络请求、不读写远端。 */
-  window.SyncService = {
-    init() { return false; }, getToken() { return ''; }, setToken() { return false; },
-    available() { return false; }, syncing() { return false; }, syncOnce() { return 0; },
-    pullBook() {}, schedulePush() {}, MIN_TOKEN_LENGTH: 6
-  };
+  const APP_VER = '2026-07-30.58'; // 前端版本号：诊断面板可见 + index.html 版本守卫比对
+  window.APP_VER = APP_VER;
   const $ = s => document.querySelector(s);
   const $$ = s => Array.from(document.querySelectorAll(s));
-  /* 安全绑定：元素不存在时跳过并告警，绝不让一次 null.addEventListener
-   * 炸掉 bindAll 里后续所有绑定（SW 缓存新旧文件混搭时的防御） */
+  /* 安全绑定：元素不存在时跳过并告警，绝不让一次 null.addEventListener 炸掉 bindAll */
   const on = (sel, ev, fn, opts) => {
     const el = $(sel);
     if (el) el.addEventListener(ev, fn, opts);
     else console.warn('[bind] 元素缺失，跳过绑定:', sel);
   };
 
-  /* ---------- 朗读跟随文字：句子切片 + 高亮清理（三阅读器共用，挂到 window 供 reader 调用） ---------- */
-  /* 把 root 内所有文本节点按英文句末标点切成句子 span（在指定 doc 中创建，兼容 iframe）。
-   * 不依赖 lookbehind，旧版移动端浏览器也能跑。 */
-  function buildSentenceSpans(root, doc) {
-    const spans = [];
-    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode(n) {
-        if (!n.nodeValue || !n.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
-        const p = n.parentElement;
-        if (p && (p.tagName === 'SCRIPT' || p.tagName === 'STYLE')) return NodeFilter.FILTER_REJECT;
-        return NodeFilter.FILTER_ACCEPT;
-      }
-    });
-    const tns = [];
-    while (walker.nextNode()) tns.push(walker.currentNode);
-    for (const tn of tns) {
-      const text = tn.nodeValue;
-      const parts = text.split(/([^.!?]+[.!?]+["')\]]*)/g).map(s => s.trim()).filter(Boolean);
-      const sentences = parts.length ? parts : [text.trim()];
-      const parent = tn.parentNode;
-      const frag = doc.createDocumentFragment();
-      for (const s of sentences) {
-        const span = doc.createElement('span');
-        span.className = 'tts-sent';
-        span.textContent = s + ' ';
-        frag.appendChild(span);
-        spans.push(span);
-      }
-      parent.replaceChild(frag, tn);
-    }
-    return spans;
-  }
-  /* 朗读前先清掉上一轮的句子 span，避免重复包裹导致嵌套 */
-  function cleanupTtsSpans(root, doc) {
-    if (!root) return;
-    try {
-      root.querySelectorAll('.tts-sent').forEach(sp => {
-        const t = doc.createTextNode(sp.textContent);
-        sp.parentNode.replaceChild(t, sp);
-      });
-    } catch (e) {}
-  }
-  window.buildSentenceSpans = buildSentenceSpans;
-  window.cleanupTtsSpans = cleanupTtsSpans;
-
-  /* 切换某段的高亮态（segment 携带 nodes 数组） */
-  function ttsHl(seg, on) {
-    if (!seg || !seg.nodes) return;
-    for (const n of seg.nodes) { try { n.classList.toggle('tts-hl', on); } catch (e) {} }
-  }
-
   let settings = null;
   let reader = null;
   let currentBookId = null;
   let currentBookTitle = '';
-  let dictCurrent = null;
-  let currentSentence = '';
   let saveTimer = null;
-  let lastDictPos = null;   // 记录词典卡片的定位，缩放窗口时可稳定重排
-  let lastSentPos = null;   // 记录句子弹层的定位（点击点）
-  let lastSentRect = null;  // 记录选中整句的视口矩形，用于把弹层放到句子之外
 
   /* ---------- 工具 ---------- */
   const esc = s => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const popups = PopupManager.create({ getSettings: () => settings || Settings.get(), esc });
   function safeCoverUrl(value) {
     try {
       const url = new URL(String(value || ''), location.href);
@@ -202,36 +139,29 @@
             sentRect = { top: r.top + offY, bottom: r.bottom + offY, left: r.left + offX, right: r.right + offX };
           }
         } catch (e) {}
-        showSentence(c.sentence, word, x, y, sentRect);
+        popups.showSentence(c.sentence, word, x, y, sentRect);
         return;
       }
       // 一次 flashWord 即可：传 'stay'，让 showDict 接管 span（持续高亮直到 hideDict）
       const flashSpan = Interaction.flashWord(info.range, info.doc, 'stay');
       if (mode === 'sound') {
         if (flashSpan) flashSpan.classList.add('w-sound-only');
-        setTimeout(() => { try { if (flashSpan && flashSpan.parentNode) { while (flashSpan.firstChild) flashSpan.parentNode.insertBefore(flashSpan.firstChild, flashSpan); flashSpan.parentNode.removeChild(flashSpan); if (flashSpan.parentNode.normalize) flashSpan.parentNode.normalize(); } } catch (e) {} }, 650);
+        setTimeout(() => { try { Interaction.unwrapSpan(flashSpan); } catch (e) {} }, 650);
         TTS.speak(word); return;
       }
-      showDict(word, x, y, info.range, info.doc, flashSpan);
+      popups.showDict(word, x, y, info.range, info.doc, flashSpan);
       if (mode === 'both') TTS.speak(word);
     },
     onWordStart(word, x, y, info) {
       if (view() !== 'reader') return;
-      // 单击单词瞬间立即关闭上一句句子弹层，避免 260ms 防斗期间译文仍显示
-      if ($('#sent-popup').classList.contains('open')) {
-        $('#sent-popup').classList.remove('open');
-        lastSentPos = null;
-        lastSentRect = null;
-      }
-      // 同时清除上一句的整句高亮（全屏下是 flash span），避免旧高亮残留
-      Interaction.clearSentence();
-      // 同时关闭词典卡片，避免模式切换后旧卡片残留
-      if (!$('#dict-popup').classList.contains('hidden')) hideDict();
+      // 单击单词瞬间立即关闭上一句句子弹层并清除高亮，避免 260ms 防抖期间旧弹层残留
+      popups.hideSentence(true);
+      if (popups.isDictOpen()) popups.hideDict();
     },
     onSentence(sent, word, info, sentRect) {
       if (view() !== 'reader') return;
-      // 双击现在只选中句子，不再弹出整句翻译（翻译已移到「单击单词 → 翻译句子」模式）
-      hideDict();
+      // 双击只选中句子，不弹出整句翻译（翻译已移到「单击单词 → 翻译句子」模式）
+      popups.hideDict();
     },
     onBlank(fx, target) {
       if (view() !== 'reader') return;
@@ -252,204 +182,14 @@
 
   function closeAnyPopup() {
     let closed = false;
-    if (!$('#dict-popup').classList.contains('hidden')) { hideDict(); closed = true; }
-    if ($('#sent-popup').classList.contains('open')) { $('#sent-popup').classList.remove('open'); lastSentRect = null; closed = true; }
+    if (popups.isDictOpen()) { popups.hideDict(); closed = true; }
+    if (popups.hideSentence(false)) { closed = true; }
     if ($('#settings-panel').classList.contains('open')) { closeSettings(); closed = true; }
     if ($('#search-panel').classList.contains('open')) { closeSearch(); closed = true; }
     if ($('#toc-drawer').classList.contains('open')) { closeToc(); closed = true; }
     if ($('#bookmark-drawer').classList.contains('open')) { closeBookmarks(); closed = true; }
     if (closed) Interaction.clearSentence(); // 关闭弹层时清掉整句高亮（真实选区或全屏 flash span）
     return closed;
-  }
-
-  /* ---------- 词典卡片 ---------- */
-
-  async function showDict(word, x, y, range, doc, flashSpan) {
-    const popup = $('#dict-popup');
-
-    /* 清理上一次查词留下的高亮 span */
-    if (dictCurrent && dictCurrent.span) {
-      try {
-        const s = dictCurrent.span;
-        if (s && s.parentNode) {
-          while (s.firstChild) s.parentNode.insertBefore(s.firstChild, s);
-          s.parentNode.removeChild(s);
-        }
-      } catch (e) {}
-    }
-
-    dictCurrent = { word, audio: '', zh: '', phonetic: '', en: '', meanings: [], doc };
-    $('#dict-word').textContent = word;
-    $('#dict-phonetic').textContent = '';
-    $('#dict-body').innerHTML = '<div class="dict-loading">查询中…</div>';
-    popup.classList.remove('hidden');
-    lastDictPos = { x, y };
-    placeNear(popup, x, y);   // 仅在显示的一刻定位一次，之后内容增量加载不再重排
-
-    /* 复用 onWord 已创建的 flashSpan，加 w-stay 表示持续高亮。
-       若 onWord 没传（如直接调用），则用 range 重新创建。 */
-    let span = flashSpan;
-    if (!span && range && doc) {
-      span = Interaction.flashWord(range, doc, 'stay');
-    }
-    if (span) {
-      try {
-        span.classList.remove('w-sound-only');
-        span.classList.add('w-stay');
-        dictCurrent.span = span;
-      } catch (e) {}
-    }
-
-    /* 增量渲染：翻译与词典释义并行获取，谁先回来先显示谁，互不阻塞 */
-    const render = () => {
-      if (!dictCurrent || dictCurrent.word !== word) return;
-      const lang = settings.dictLang || 'both';
-      let html = '';
-      if (lang !== 'en' && dictCurrent.zh && dictCurrent.zh !== word) html += '<div class="dict-zh">' + esc(dictCurrent.zh) + '</div>';
-      if (lang !== 'zh') for (const m of dictCurrent.meanings) {
-        html += '<div class="dict-pos">[' + esc(m.pos) + ']</div><div class="dict-def">' + esc(m.def) + '</div>';
-      }
-      if (!html) html = '<div class="dict-loading">未找到释义</div>';
-      $('#dict-body').innerHTML = html;
-      $('#dict-phonetic').textContent = dictCurrent.phonetic || '';
-      // 注意：此处不再调用 placeNear —— 高度变化已在定位时通过 max-height 封顶，避免卡片跳动
-    };
-
-    const proxy = settings.translateProxy;
-    Translator.translate(word, proxy).then(zh => {
-      if (dictCurrent && dictCurrent.word === word) { dictCurrent.zh = zh; render(); }
-    }).catch(() => {});
-
-    Dict.lookup(word).then(d => {
-      if (dictCurrent && dictCurrent.word === word) {
-        dictCurrent.audio = d.audio;
-        dictCurrent.phonetic = d.phonetic;
-        dictCurrent.en = (d.meanings[0] || {}).def || '';
-        dictCurrent.meanings = d.meanings;
-        render();
-      }
-    }).catch(() => {});
-  }
-
-  /* 将弹层锚定在点击点附近，且只定位一次：
-   *  - 优先显示在单词「上方」（空间更大的一侧），并钉住底边，使卡片向上生长时底边不漂移；
-   *  - 用 max-height 把卡片高度在定位时就封顶，后续增量内容只会在内部滚动，卡片不再跳动；
-   *  - 因此 translate/词典释义先后到达都不会让窗口上跳下跳。 */
-  function placeNear(popup, x, y) {
-    const topThreshold = 56, bottomThreshold = 64;
-    const vw = window.innerWidth, vh = window.innerHeight;
-    const w = popup.offsetWidth || (popup.classList.contains('dict-popup') ? 240 : 480);
-    const spaceAbove = y - topThreshold;
-    const spaceBelow = vh - bottomThreshold - y;
-    const placeAbove = spaceAbove >= spaceBelow;
-    const avail = (placeAbove ? spaceAbove : spaceBelow) - 12;
-
-    if (placeAbove) {
-      // 钉住底边：卡片向上展开，底边始终贴近单词，位置稳定
-      popup.style.top = 'auto';
-      popup.style.bottom = (vh - (y - 12)) + 'px';
-    } else {
-      // 钉住顶边：卡片向下展开
-      popup.style.bottom = 'auto';
-      popup.style.top = (y + 24) + 'px';
-    }
-
-    // 高度封顶：卡片在定位瞬间即达到最大可能高度，内容增量加载也不会改变尺寸
-    if (popup.classList.contains('dict-popup')) {
-      const body = popup.querySelector('.dict-body');
-      if (body) body.style.maxHeight = Math.max(60, avail - 100) + 'px';
-    } else {
-      popup.style.maxHeight = Math.max(80, avail) + 'px';
-      popup.style.overflowY = 'auto';
-    }
-
-    // 水平：以点击点为中心，夹在视口内
-    let left = Math.min(Math.max(8, x - w / 2), vw - w - 8);
-    popup.style.left = left + 'px';
-  }
-
-  /* 句子弹层专用：把弹层放到【选中整句之外】，绝不遮挡高亮句子。
-   * 依据整句矩形上方/下方的剩余空间选边，钉住靠近句子那条边缘，并把高度封顶。 */
-  function placeNearSentence(popup, rect) {
-    const topThreshold = 56, bottomThreshold = 64;
-    const vw = window.innerWidth, vh = window.innerHeight;
-    const w = popup.offsetWidth || 480;
-    const spaceAbove = rect.top - topThreshold;
-    const spaceBelow = vh - bottomThreshold - rect.bottom;
-    const placeAbove = spaceAbove >= spaceBelow;
-    const avail = (placeAbove ? spaceAbove : spaceBelow) - 12;
-
-    if (placeAbove) {
-      // 钉住底边：弹层整块位于句子上方，底边距句子 12px
-      popup.style.top = 'auto';
-      popup.style.bottom = (vh - (rect.top - 12)) + 'px';
-    } else {
-      // 钉住顶边：弹层整块位于句子下方，顶边距句子 12px
-      popup.style.bottom = 'auto';
-      popup.style.top = (rect.bottom + 12) + 'px';
-    }
-
-    // 高度封顶：不超过该侧的可用空间，既不遮挡句子，位置也恒定不跳动
-    popup.style.maxHeight = Math.max(80, avail) + 'px';
-    popup.style.overflowY = 'auto';
-
-    // 水平以整句中心为基准，夹在视口内
-    const cx = (rect.left + rect.right) / 2;
-    let left = Math.min(Math.max(8, cx - w / 2), vw - w - 8);
-    popup.style.left = left + 'px';
-  }
-
-  function hideDict() {
-    $('#dict-popup').classList.add('hidden');
-    if (dictCurrent && dictCurrent.span) {
-      try {
-        const s = dictCurrent.span;
-        if (s && s.parentNode) {
-          while (s.firstChild) s.parentNode.insertBefore(s.firstChild, s);
-          s.parentNode.removeChild(s);
-        }
-      } catch (e) {}
-    }
-    dictCurrent = null;
-    lastDictPos = null;
-  }
-
-  /* ---------- 句子翻译弹层（锚定在单词上方/下方） ---------- */
-  async function showSentence(sent, word, x, y, sentRect) {
-    currentSentence = sent;
-    const popup = $('#sent-popup');
-    $('#sent-zh').textContent = '翻译中…';
-    popup.classList.add('open');
-    lastSentPos = { x, y };
-    lastSentRect = sentRect || null;
-    /* 定位一次：优先把弹层放到整句高亮之外（不遮挡选中的句子）；无句矩形时退化为锚定点击点 */
-    if (sentRect) placeNearSentence(popup, sentRect);
-    else placeNear(popup, x, y);
-
-    const proxy = settings.translateProxy;
-    /* 并行翻译整句 + 单词本身 */
-    const [zhSent, zhWord] = await Promise.all([
-      Translator.translate(sent, proxy),
-      word ? Translator.translate(word, proxy) : Promise.resolve('')
-    ]);
-    if (currentSentence !== sent) return;
-
-    /* 只显示中文译文；双击词的中文释义在译文内【内联加粗】，不再单独提取成一行。
-     * 取词的中文释义及其各义项（按 、,/，；; 切分）作为候选，在译文中逐个匹配，
-     * 命中即加粗——可覆盖意译（句中用了同义表达时也能高亮）。 */
-    let html = esc(zhSent);
-    if (word && zhWord && zhWord !== word) {
-      const cands = [...new Set([zhWord.trim(), ...zhWord.split(/[、,/，；;]/).map(s => s.trim()).filter(Boolean)])]
-        .sort((a, b) => b.length - a.length);
-      for (const c of cands) {
-        if (c && zhSent.includes(c)) {
-          html = esc(zhSent).split(esc(c)).join('<b class="kw">' + esc(c) + '</b>');
-          break;
-        }
-      }
-    }
-    $('#sent-zh').innerHTML = html;
-    // 翻译返回后不再重排，沿用初次定位，避免卡片跳动
   }
 
   /* ---------- 书架 ---------- */
@@ -473,6 +213,7 @@
         if (!confirm('删除《' + b.title + '》？')) return;
         await DB.del('books', b.id);
         await DB.del('files', b.id);
+        await DB.delBookmarksByBook(b.id);
         renderShelf();
       });
       grid.appendChild(card);
@@ -696,8 +437,8 @@
   }
   async function addBookmark() {
     if (!reader || !reader.getLocation) return;
+    if (reader.isLocationReady && !reader.isLocationReady()) { toast('位置尚未就绪，稍候再试'); return; }
     const loc = reader.getLocation();
-    if (reader instanceof EpubReader && !loc.cfi) { toast('位置尚未就绪，稍候再试'); return; }
     const input = $('#bm-input');
     let name = (input && input.value || '').trim();
     if (!name) name = '位置 · ' + (($('#page-label').textContent || '').trim() || '未命名');
@@ -732,205 +473,12 @@
     closeBookmarks();
   }
 
-  /* ---------- 朗读（直接驱动浏览器内置 speechSynthesis，免费无需 Key） ----------
-   * 连续朗读：从【当前屏幕】开始，逐句高亮跟随文字，读完一屏自动翻页，到末页停止。
-   * 三阅读器各提供 getPageSegments() 返回 [{text, nodes}]（nodes 为要高亮的 DOM 节点），
-   * 切屏后自动重建，保证高亮永远落在可见文本上。 */
-  const ttsCtl = {
-    continuous: false,
-    paused: false,
-    rate: 0.95,
-    _segIdx: null,
-    _pageSegs: [],
-    _pageKey: '',
-    _lastKey: '',
-    _nomove: 0,
-    _empty: 0,
-    _moved: false,
-    _autoAdv: false,
-    _relo: null,
-    _curWord: null,
-    /* 开始连续朗读（从当前屏幕）；若处于暂停态则继续（从被打断的句子） */
-    start() {
-      if (!reader) return;
-      if (this.paused) { this._resume(); return; }
-      if (this.continuous) { this.stop(); return; }
-      this.continuous = true;
-      this.paused = false;
-      this._segIdx = null; this._lastKey = ''; this._nomove = 0; this._empty = 0; this._moved = false; this._pageSegs = [];
-      /* EPUB：监听 relocated，确认翻页真的生效，避免渲染慢导致误判「读完」 */
-      if (reader instanceof EpubReader && reader.rendition) {
-        this._relo = () => { this._moved = true; };
-        try { reader.rendition.on('relocated', this._relo); } catch (e) {}
-      }
-      this._updateBtn();
-      this._step();
-    },
-    /* 暂停：停止语音但保留 _pageSegs/_segIdx，点击「继续」可从中断的句子恢复 */
-    pause() {
-      if (!this.continuous || this.paused) return;
-      this.paused = true;
-      try { TTS.stop(); } catch (e) {}
-      if (this._curWord) { try { this._curWord.classList.remove('tts-cur'); } catch (e) {} this._curWord = null; }
-      this._updateBtn();
-    },
-    _resume() {
-      this.paused = false;
-      this._updateBtn();
-      /* 若 _segIdx 已越界（上一句读完但还没翻页），重新加载当前屏；否则复用已有片段继续 */
-      if (this._segIdx == null || this._segIdx >= this._pageSegs.length) {
-        this._segIdx = null; this._pageSegs = []; this._lastKey = '';
-      }
-      this._step();
-    },
-    stop() {
-      this.continuous = false;
-      this.paused = false;
-      if (this._pageSegs) for (const s of this._pageSegs) ttsHl(s, false);
-      if (this._curWord) { try { this._curWord.classList.remove('tts-cur'); } catch (e) {} this._curWord = null; }
-      if (this._relo && reader && reader.rendition) {
-        try { reader.rendition.off('relocated', this._relo); } catch (e) {}
-        this._relo = null;
-      }
-      try { TTS.stop(); } catch (e) {}
-      if (reader && reader.clearTts) try { reader.clearTts(); } catch (e) {}
-      this._segIdx = null; this._pageSegs = [];
-      this._updateBtn();
-    },
-    /* 手动翻页/跳转：作废旧的屏幕片段与页面 key，下次 _step 重新加载当前屏。
-     * 自动翻页(_advance)期间设 _autoAdv 跳过，避免打断跟随逻辑。 */
-    invalidatePage() {
-      if (!this.continuous || this._autoAdv) return;
-      this._segIdx = null; this._pageSegs = []; this._lastKey = '';
-    },
-    /* 把一段（seg.nodes）拆成单词 span，并建立 charIndex → 单词节点 的映射，
-     * 供 onboundary 高亮当前词。seg.text 是各词用单空格连接的结果，偏移据此计算。 */
-    _buildWordMap(seg) {
-      if (seg._wordMap) return seg._wordMap;
-      const words = [];
-      for (const n of (seg.nodes || [])) this._splitNode(n);
-      const spans = [];
-      for (const n of (seg.nodes || [])) {
-        try { n.querySelectorAll('.tts-word').forEach(sp => spans.push(sp)); } catch (e) {}
-      }
-      let off = 0;
-      for (const sp of spans) {
-        const t = (sp.textContent || '').trim();
-        if (!t) continue;
-        words.push({ text: t, node: sp, start: off, end: off + t.length });
-        off += t.length + 1; // +1：词间单空格
-      }
-      seg._wordMap = words;
-      return words;
-    },
-    _splitNode(n) {
-      if (!n || !n.classList) return;
-      if (n.classList.contains('w') || n.classList.contains('tts-word')) return; // PDF 整词 / 已拆过
-      const text = n.textContent || '';
-      if (!/\S/.test(text)) return;
-      const toks = text.split(/(\s+)/); // 保留空白片段
-      const doc = n.ownerDocument || document;
-      const frag = doc.createDocumentFragment();
-      for (const tk of toks) {
-        if (tk === '') continue;
-        if (/^\s+$/.test(tk)) frag.appendChild(doc.createTextNode(tk));
-        else {
-          const sp = doc.createElement('span');
-          sp.className = 'tts-word';
-          sp.textContent = tk;
-          frag.appendChild(sp);
-        }
-      }
-      while (n.firstChild) n.removeChild(n.firstChild);
-      n.appendChild(frag);
-    },
-    _wordAt(words, ci) {
-      if (!words || !words.length) return null;
-      let pick = words[0];
-      for (const w of words) { if (ci >= w.start) pick = w; else break; }
-      return pick;
-    },
-    async _step() {
-      if (!this.continuous || this.paused) return;
-      if (this._segIdx == null) {
-        /* 加载当前屏的句子片段（从当前可见屏幕开始朗读） */
-        try { this._pageSegs = reader.getPageSegments ? reader.getPageSegments() : []; } catch (e) { this._pageSegs = []; }
-        this._segIdx = 0;
-        try { this._pageKey = (reader.getPageText ? (await reader.getPageText()) : '') || ''; } catch (e) { this._pageKey = ''; }
-        if (!this._pageSegs.length) { this._emptyFail(); return; }
-        this._empty = 0;
-      }
-      if (this._segIdx >= this._pageSegs.length) {
-        /* 当前屏读完：翻页或停止 */
-        if (!this._canAdvance()) { this.stop(); toast('已读完'); return; }
-        if (this._pageKey === this._lastKey) {
-          /* 翻页动画/渲染还没完成，页面 key 没变：所有格式都重试，不立刻停 */
-          if (++this._nomove > 8) { this.stop(); toast('已读完'); return; }
-          setTimeout(() => this._step(), reader instanceof EpubReader ? 400 : 250); return;
-        }
-        this._nomove = 0; this._lastKey = this._pageKey;
-        this._advance();
-        this._segIdx = null;
-        setTimeout(() => this._step(), reader instanceof EpubReader ? 450 : (reader instanceof PdfReader ? 400 : 300));
-        return;
-      }
-      const seg = this._pageSegs[this._segIdx];
-      ttsHl(seg, true); // 句子级兜底高亮：即使 onboundary 不触发也能看到当前句
-      const words = this._buildWordMap(seg);
-      this._curWord = null;
-      TTS.speak(seg.text, this.rate, {
-        onBoundary: (ci) => {
-          if (!this.continuous || this.paused) return;
-          const w = this._wordAt(words, ci);
-          if (w && w.node !== this._curWord) {
-            if (this._curWord) { try { this._curWord.classList.remove('tts-cur'); } catch (e) {} }
-            try { w.node.classList.add('tts-cur'); } catch (e) {}
-            this._curWord = w.node;
-          }
-        },
-        onEnd: () => {
-          if (!this.continuous || this.paused) return;
-          if (this._curWord) { try { this._curWord.classList.remove('tts-cur'); } catch (e) {} this._curWord = null; }
-          ttsHl(seg, false);
-          this._segIdx++;
-          this._step();
-        }
-      });
-    },
-    _emptyFail() {
-      this._empty++;
-      if (this._empty > 6 || !this._canAdvance()) { this.stop(); if (this._empty > 6) toast('已读完'); return; }
-      this._segIdx = null;
-      if (this._empty <= 2) {
-        /* 先重试两次：可能文本层/分页动画还没就绪 */
-        setTimeout(() => this._step(), reader instanceof EpubReader ? 400 : 250);
-      } else {
-        /* 确实没文字，翻页继续 */
-        this._advance();
-        setTimeout(() => this._step(), reader instanceof EpubReader ? 450 : (reader instanceof PdfReader ? 400 : 300));
-      }
-    },
-    _canAdvance() {
-      if (!reader) return false;
-      if (reader instanceof PdfReader) return reader.page < reader.total;
-      if (reader instanceof TxtReader) return reader.section < reader.sections.length - 1 || reader.page < reader.pages - 1;
-      if (reader instanceof EpubReader) return true; // EPUB 总是可尝试翻页，到末页由 relocated 守卫判定
-      return false;
-    },
-    _advance() {
-      this._moved = false;
-      this._autoAdv = true;
-      if (reader) { try { reader.next(); } catch (e) {} }
-      this._autoAdv = false;
-    },
-    _updateBtn() {
-      const b = $('#btn-read');
-      if (!b) return;
-      if (!this.continuous) { b.textContent = '朗读'; b.classList.remove('reading', 'paused'); }
-      else if (this.paused) { b.textContent = '继续'; b.classList.add('paused'); b.classList.remove('reading'); }
-      else { b.textContent = '停止'; b.classList.add('reading'); b.classList.remove('paused'); }
-    }
-  };
+  /* ---------- 连续朗读控制器（实现见 js/tts-controller.js） ---------- */
+  const ttsCtl = TtsController.create({
+    getReader: () => reader,
+    onToast: toast,
+    getButton: () => $('#btn-read')
+  });
 
   /* ---------- 打开 / 关闭图书 ---------- */
   async function openBook(id) {
@@ -1111,8 +659,8 @@
   function closeToc() { $('#toc-drawer').classList.remove('open'); $('#toc-mask').classList.add('hidden'); }
   function openSettings() {
     /* 打开设置时关闭其他浮动弹层，避免层级叠加遮挡 */
-    if (!$('#dict-popup').classList.contains('hidden')) hideDict();
-    if ($('#sent-popup').classList.contains('open')) { $('#sent-popup').classList.remove('open'); lastSentPos = null; lastSentRect = null; Interaction.clearSelection(); }
+    if (popups.isDictOpen()) popups.hideDict();
+    popups.hideSentence(true);
     closeSearch();
     closeToc();
     $('#settings-panel').classList.add('open'); $('#settings-mask').classList.remove('hidden');
@@ -1267,32 +815,23 @@
     settings = Settings.set({ theme: t });
     document.body.dataset.theme = t;
     reader && reader.setTheme && reader.setTheme(t);
-    updateSwatches();
+    syncSettingsUI();
   }
 
-  function updateSwatches() {
+  function syncSettingsUI() {
     $$('.swatch').forEach(s => s.classList.toggle('on', s.dataset.t === settings.theme));
-  }
-
-  function updateSegs() {
     $$('#click-mode-seg button').forEach(b => b.classList.toggle('on', b.dataset.m === settings.clickMode));
     $$('#dict-lang-seg button').forEach(b => b.classList.toggle('on', b.dataset.dl === (settings.dictLang || 'both')));
     $$('#auto-resume-seg button').forEach(b => b.classList.toggle('on', (b.dataset.ar === '1') === !!settings.autoResumeBook));
-  }
-
-  function updateFontLabel() { $('#font-size-label').textContent = settings.fontSize; }
-
-  function updateTypoSegs() {
     $$('#lh-seg button').forEach(b => b.classList.toggle('on', Number(b.dataset.lh) === Number(settings.lineHeight)));
     $$('#margin-seg button').forEach(b => b.classList.toggle('on', b.dataset.mg === settings.marginSize));
+    $$('#pageanim-seg button').forEach(b => b.classList.toggle('on', b.dataset.pa === settings.pageAnim));
+    $('#font-size-label').textContent = settings.fontSize;
+    $('#btn-pagemode').textContent = settings.pageMode === 'single' ? '双页' : '单页';
   }
 
   function updatePageModeBtn() {
     $('#btn-pagemode').textContent = settings.pageMode === 'single' ? '双页' : '单页';
-  }
-
-  function updatePageAnimSeg() {
-    $$('#pageanim-seg button').forEach(b => b.classList.toggle('on', b.dataset.pa === settings.pageAnim));
   }
 
   /* ---------- 生词本 ---------- */
@@ -1370,7 +909,6 @@
   function bindAll() {
     /* 书架 */
     on('#btn-import', 'click', () => $('#file-input').click());
-    /* 同步/设置按钮由内联 onclick 处理，不在此绑定 */
     on('#btn-diag', 'click', runDiag);
     on('#diag-close', 'click', closeDiag);
     on('#diag-mask', 'click', closeDiag);
@@ -1443,7 +981,7 @@
     on('#bm-input', 'keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addBookmark(); } });
 
     /* 朗读：连续朗读（从当前屏幕开始，逐句跟随高亮） */
-    on('#btn-read', 'click', () => { if (ttsCtl.continuous && !ttsCtl.paused) ttsCtl.pause(); else ttsCtl.start(); });
+    on('#btn-read', 'click', () => ttsCtl.toggle());
     on('#btn-settings', 'click', () => {
       $('#settings-panel').classList.contains('open') ? closeSettings() : openSettings();
     });
@@ -1459,7 +997,7 @@
     /* 启动行为 seg */
     $$('#auto-resume-seg button').forEach(b => b.addEventListener('click', () => {
       settings = Settings.set({ autoResumeBook: b.dataset.ar === '1' });
-      updateSegs();
+      syncSettingsUI();
     }));
 
     /* 全屏：按钮 + 状态同步 + F 快捷键（阅读视图、非输入框）+ 退出浮钮 */
@@ -1479,36 +1017,36 @@
     $$('.swatch').forEach(s => s.addEventListener('click', () => applyTheme(s.dataset.t)));
     on('#font-minus', 'click', () => {
       settings = Settings.set({ fontSize: Math.max(14, settings.fontSize - 2) });
-      updateFontLabel();
+      syncSettingsUI();
       reader && reader.setFontSize && reader.setFontSize(settings.fontSize);
     });
     on('#font-plus', 'click', () => {
       settings = Settings.set({ fontSize: Math.min(26, settings.fontSize + 2) });
-      updateFontLabel();
+      syncSettingsUI();
       reader && reader.setFontSize && reader.setFontSize(settings.fontSize);
     });
     $$('#click-mode-seg button').forEach(b => b.addEventListener('click', () => {
       settings = Settings.set({ clickMode: b.dataset.m });
-      updateSegs();
+      syncSettingsUI();
     }));
     $$('#dict-lang-seg button').forEach(b => b.addEventListener('click', () => {
       settings = Settings.set({ dictLang: b.dataset.dl });
-      updateSegs();
+      syncSettingsUI();
     }));
     $$('#lh-seg button').forEach(b => b.addEventListener('click', () => {
       settings = Settings.set({ lineHeight: Number(b.dataset.lh) });
-      updateTypoSegs();
+      syncSettingsUI();
       reader && reader.setLineHeight && reader.setLineHeight(settings.lineHeight);
     }));
     $$('#margin-seg button').forEach(b => b.addEventListener('click', () => {
       settings = Settings.set({ marginSize: b.dataset.mg });
-      updateTypoSegs();
+      syncSettingsUI();
       reader && reader.setMargin && reader.setMargin(settings.marginSize);
     }));
     $$('#pageanim-seg button').forEach(b => b.addEventListener('click', () => {
       const a = b.dataset.pa;
       settings = Settings.set({ pageAnim: a });
-      $$('#pageanim-seg button').forEach(x => x.classList.toggle('on', x === b));
+      syncSettingsUI();
       reader && reader.setPageAnim && reader.setPageAnim(a);
     }));
 
@@ -1590,29 +1128,30 @@
 
     /* 词典卡片 */
     on('#dict-speak', 'click', () => {
-      if (!dictCurrent) return;
-      if (dictCurrent.audio) { new Audio(dictCurrent.audio).play().catch(() => TTS.speak(dictCurrent.word)); }
-      else TTS.speak(dictCurrent.word);
+      const cur = popups.getDictCurrent();
+      if (!cur) return;
+      if (cur.audio) { new Audio(cur.audio).play().catch(() => TTS.speak(cur.word)); }
+      else TTS.speak(cur.word);
     });
     on('#dict-add', 'click', async () => {
-      if (!dictCurrent) return;
-      const w = dictCurrent.word;
+      const cur = popups.getDictCurrent();
+      if (!cur) return;
       await DB.put('vocab', {
-        word: w,
-        phonetic: dictCurrent.phonetic || '',
-        zh: dictCurrent.zh || '',
-        en: dictCurrent.en || '',
+        word: cur.word,
+        phonetic: cur.phonetic || '',
+        zh: cur.zh || '',
+        en: cur.en || '',
         book: currentBookTitle,
         addedAt: Date.now()
       });
       updateVocabCount();
       toast('已添加');
-      hideDict();
+      popups.hideDict();
     });
 
     /* 句子弹层 */
-    on('#sent-speak', 'click', () => TTS.speak(currentSentence, 0.9));
-    on('#sent-close', 'click', () => { $('#sent-popup').classList.remove('open'); lastSentPos = null; lastSentRect = null; Interaction.clearSelection(); });
+    on('#sent-speak', 'click', () => TTS.speak(popups.getCurrentSentence(), 0.9));
+    on('#sent-close', 'click', () => popups.hideSentence(true));
 
     /* 键盘 */
     document.addEventListener('keydown', (e) => {
@@ -1630,12 +1169,7 @@
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
         reader && reader.onResize && reader.onResize();
-        // 缩放后重新把已打开的弹层夹回视口内（沿用之前的锚点，不闪烁）
-        if (lastDictPos && !$('#dict-popup').classList.contains('hidden')) placeNear($('#dict-popup'), lastDictPos.x, lastDictPos.y);
-        if ($('#sent-popup').classList.contains('open')) {
-          if (lastSentRect) placeNearSentence($('#sent-popup'), lastSentRect);
-          else if (lastSentPos) placeNear($('#sent-popup'), lastSentPos.x, lastSentPos.y);
-        }
+        popups.repositionOnResize();
       }, 250);
     });
 
@@ -1645,8 +1179,6 @@
 
   /* ---------- 启动 ---------- */
   async function init() {
-    /* SW 更新器最先注册：即使下面任何一步因新旧文件混搭而报错，
-     * 页面也能拿到新版 SW → 自动刷新自愈，不会永远停在坏状态 */
     registerSW();
     await DB.open();
     /* 请求持久化存储：防止浏览器在磁盘紧张时清理 IndexedDB 里的书籍文件数据（会导致点书打不开） */
@@ -1659,12 +1191,7 @@
     if (!window.License || !License.enabled()) document.body.classList.add('no-license');
     try { bindAll(); } catch (e) { console.error('bindAll error', e); }
     try {
-      updateSwatches();
-      updateSegs();
-      updateTypoSegs();
-      updateFontLabel();
-      updatePageModeBtn();
-      updatePageAnimSeg();
+      syncSettingsUI();
       updateActivateStatus();
     } catch (e) { console.error('ui-init error', e); }
     /* 授权检查：未激活提示试用剩余；试用耗尽弹激活模态（仅真实浏览器，测试环境不拦） */
@@ -1684,16 +1211,10 @@
     }, 10000);
   }
 
-  /* 注册 Service Worker：网络优先的同壳缓存，刷新秒开、离线可读（仅 http(s) 下生效）。
-   * 关键：一旦部署了新版 SW，立即接管并让页面刷新一次，确保用户永远拿到最新代码，
-   * 不会被旧缓存卡住（这是之前「改了代码却好像没生效 / 打不开书」的根因之一）。
-   * 仅当页面【已被旧 SW 控制】时才刷新，首次访问（无旧 SW）不额外刷新，也不影响无头测试。 */
+  /* 注册 Service Worker：网络优先的离线外壳缓存（仅 http(s) 下生效）。
+   * sw.js 内 skipWaiting + clients.claim 静默接管，不做自动硬刷新，避免重开页面闪烁。 */
   function registerSW() {
     if (!('serviceWorker' in navigator) || location.protocol.indexOf('http') !== 0) return;
-    /* 只负责注册。新 SW 在 sw.js 内 self.skipWaiting()+clients.claim() 会静默接管当前页面，
-     * 配合 fetch 的「网络优先」策略，新版本的 HTML/JS/CSS 由 SW 直接回源返回，
-     * 无需页面硬刷新即可生效 —— 避免「重新打开网址一直闪烁刷新」的不良体验。
-     * （旧实现会在检测到新 SW 时 page.reload，每次发布后重开都会闪一下，已移除。） */
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
 

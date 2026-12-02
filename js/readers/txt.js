@@ -11,7 +11,6 @@ class TxtReader {
     this.section = 0;
     this.page = 0;
     this.onProgress = null;
-    this.handlers = opts.handlers || {};
   }
 
   async init(saved) {
@@ -98,15 +97,15 @@ class TxtReader {
     this.pages = Math.max(1, Math.ceil(this.content.scrollWidth / this.step));
     if (this.page > this.pages - 1) this.page = this.pages - 1;
     /* 全屏 / 窗口缩放后还原到同一段落，保持阅读位置不丢失。
-     * 其余阅读器靠 CFI（EPUB）或页码（PDF）天然保留，仅 TXT 多列分页需要此锚定。 */
+     * 用 p.left - content.left 计算段落相对第 0 列的绝对水平偏移，完全不受当前 translateX 过渡动画影响。 */
     if (saved && saved.section === this.section) {
       const ps = this.content.children;
       const i = Math.min(saved.para, ps.length - 1);
       const p = ps[i];
       if (p) {
-        const vp = this.viewport.getBoundingClientRect();
+        const contentLeft = this.content.getBoundingClientRect().left;
         const r = p.getBoundingClientRect();
-        const page = Math.max(0, Math.min(this.pages - 1, Math.floor((r.left - vp.left) / this.step)));
+        const page = Math.max(0, Math.min(this.pages - 1, Math.floor((r.left - contentLeft + 2) / this.step)));
         this.page = page;
       }
     }
@@ -138,14 +137,18 @@ class TxtReader {
     }
   }
 
-  /* 记录当前阅读逻辑锚点（章节 + 首屏可见段序号），供 resize/全屏后还原 */
+  /* 记录当前阅读逻辑锚点（章节 + 目标页首个段落序号），供 resize/全屏后还原。
+   * 用 p.left - content.left 算绝对列偏移，不受 260ms 翻页动画尚未结束的干扰。 */
   _logical() {
     try {
       const ps = this.content.children;
-      const vp = this.viewport.getBoundingClientRect();
+      const contentLeft = this.content.getBoundingClientRect().left;
+      const targetLeft = this.page * this.step;
       for (let i = 0; i < ps.length; i++) {
         const r = ps[i].getBoundingClientRect();
-        if (r.width && r.bottom > vp.top + 2) return { section: this.section, para: i };
+        if (r.width && (r.left - contentLeft) >= targetLeft - 2) {
+          return { section: this.section, para: i };
+        }
       }
     } catch (e) {}
     return { section: this.section, para: 0 };
@@ -177,6 +180,10 @@ class TxtReader {
 
   /* ---------- 书签 / 朗读 ---------- */
   getLocation() { return { section: this.section, page: this.page }; }
+  isLocationReady() { return true; }
+  canAdvance() { return this.section < this.sections.length - 1 || this.page < this.pages - 1; }
+  get advanceDelayMs() { return 300; }
+  get retryDelayMs() { return 250; }
 
   /* 书签要保留「标题 + 文字」：标题取当前章节名，文字取当前屏首段 */
   getBookmarkContext() {
@@ -191,11 +198,11 @@ class TxtReader {
     const segs = [];
     if (!this.content) return segs;
     const vp = this.viewport.getBoundingClientRect();
-    if (window.cleanupTtsSpans) cleanupTtsSpans(this.content, document);
+    if (typeof Interaction !== 'undefined') Interaction.cleanupTtsSpans(this.content, document);
     for (const p of this.content.children) {
       const r = p.getBoundingClientRect();
       if (!(r.width && r.right > vp.left && r.left < vp.right && r.bottom > vp.top && r.top < vp.bottom)) continue;
-      const spans = window.buildSentenceSpans ? buildSentenceSpans(p, document) : [];
+      const spans = typeof Interaction !== 'undefined' ? Interaction.buildSentenceSpans(p, document) : [];
       for (const s of spans) segs.push({ text: (s.textContent || '').trim(), nodes: [s] });
     }
     return segs;

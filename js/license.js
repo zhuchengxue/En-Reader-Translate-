@@ -25,11 +25,6 @@
     for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
     return u;
   }
-  function bytesToB64url(u) {
-    let s = '';
-    for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]);
-    return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  }
 
   let _pubKey = null;
   async function pubKey() {
