@@ -12,18 +12,55 @@ const Gutenberg = (() => {
     try { return ALLOW.includes(new URL(u).hostname); } catch (e) { return false; }
   }
 
-  /* 搜索：term 为空时按下载量返回热门公版书 */
+  /* Gutendex 偶发超时/维护时的内置热门公版经典兜底目录（封面与 EPUB 均经同源镜像代理下载） */
+  const FALLBACK_BOOKS = [
+    { id: 1342, title: 'Pride and Prejudice', author: 'Jane Austen' },
+    { id: 11, title: "Alice's Adventures in Wonderland", author: 'Lewis Carroll' },
+    { id: 1661, title: 'The Adventures of Sherlock Holmes', author: 'Arthur Conan Doyle' },
+    { id: 64317, title: 'The Great Gatsby', author: 'F. Scott Fitzgerald' },
+    { id: 84, title: 'Frankenstein; or, The Modern Prometheus', author: 'Mary Shelley' },
+    { id: 174, title: 'The Picture of Dorian Gray', author: 'Oscar Wilde' },
+    { id: 2701, title: 'Moby-Dick; or, The Whale', author: 'Herman Melville' },
+    { id: 345, title: 'Dracula', author: 'Bram Stoker' },
+    { id: 1260, title: 'Jane Eyre: An Autobiography', author: 'Charlotte Brontë' },
+    { id: 98, title: 'A Tale of Two Cities', author: 'Charles Dickens' },
+    { id: 1727, title: 'The Odyssey', author: 'Homer' },
+    { id: 37106, title: 'Little Women', author: 'Louisa May Alcott' }
+  ].map(x => ({
+    gid: x.id,
+    title: x.title,
+    authors: [x.author],
+    downloads: 100000,
+    cover: proxy(`https://www.gutenberg.org/cache/epub/${x.id}/pg${x.id}.cover.medium.jpg`),
+    formats: {
+      'application/epub+zip': `https://www.gutenberg.org/ebooks/${x.id}.epub3.images`,
+      'text/plain; charset=utf-8': `https://www.gutenberg.org/ebooks/${x.id}.txt.utf-8`
+    }
+  }));
+
+  /* 搜索：term 为空时按下载量返回热门公版书；若 Gutendex 超时，首页热门自动回退内置经典书单 */
   async function search(term, page) {
     page = page || 1;
-    const q = (term && term.trim())
-      ? '?search=' + encodeURIComponent(term.trim())
-      : '?sort=download_count';
+    const t = (term || '').trim();
+    const q = t ? '?search=' + encodeURIComponent(t) : '?sort=download_count';
     const url = 'https://gutendex.com/books/' + q + '&page=' + page;
-    const res = await fetch(proxy(url), { signal: AbortSignal.timeout(25000) });
-    if (!res.ok) throw new Error('搜索失败(' + res.status + ')');
-    const data = await res.json();
-    const results = (data.results || []).map(norm);
-    return { results, next: !!data.next, count: data.count || 0 };
+    try {
+      const res = await fetch(proxy(url), { signal: AbortSignal.timeout(t ? 22000 : 12000) });
+      if (!res.ok) throw new Error('搜索失败(' + res.status + ')');
+      const data = await res.json();
+      const results = (data.results || []).map(norm);
+      return { results, next: !!data.next, count: data.count || 0 };
+    } catch (e) {
+      if (!t && page === 1) {
+        return { results: FALLBACK_BOOKS, next: false, count: FALLBACK_BOOKS.length };
+      }
+      if (t && page === 1) {
+        const ql = t.toLowerCase();
+        const hits = FALLBACK_BOOKS.filter(b => b.title.toLowerCase().includes(ql) || b.authors.some(a => a.toLowerCase().includes(ql)));
+        if (hits.length) return { results: hits, next: false, count: hits.length };
+      }
+      throw e;
+    }
   }
 
   /* 把 Gutendex 原始条目规整成统一结构（封面也走同源代理，主站 503 时自动切镜像） */

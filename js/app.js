@@ -1,6 +1,6 @@
 /* 主控逻辑：书架 / 导入 / 阅读 / 生词本 / 设置 / 统计 */
 (() => {
-  const APP_VER = '2026-07-30.63'; // 前端版本号：诊断面板可见 + index.html 版本守卫比对
+  const APP_VER = '2026-07-30.64'; // 前端版本号：诊断面板可见 + index.html 版本守卫比对
   window.APP_VER = APP_VER;
   /* 自愈守卫：若浏览器命中了旧版 index.html 缓存（未加载新拆分的 popups.js / tts-controller.js），
    * 立即注销 SW、清空缓存并强制重载一次，避免 ReferenceError 导致全页按钮和点词失效。 */
