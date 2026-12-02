@@ -1,7 +1,27 @@
 /* 主控逻辑：书架 / 导入 / 阅读 / 生词本 / 设置 / 统计 */
 (() => {
-  const APP_VER = '2026-07-30.60'; // 前端版本号：诊断面板可见 + index.html 版本守卫比对
+  const APP_VER = '2026-07-30.61'; // 前端版本号：诊断面板可见 + index.html 版本守卫比对
   window.APP_VER = APP_VER;
+  /* 自愈守卫：若浏览器命中了旧版 index.html 缓存（未加载新拆分的 popups.js / tts-controller.js），
+   * 立即注销 SW、清空缓存并强制重载一次，避免 ReferenceError 导致全页按钮和点词失效。 */
+  if (typeof PopupManager === 'undefined' || typeof TtsController === 'undefined') {
+    try {
+      if (!sessionStorage.getItem('dep-fix')) {
+        sessionStorage.setItem('dep-fix', '1');
+        const go = () => location.replace(location.pathname + '?fresh=' + Date.now());
+        const jobs = [];
+        if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+          jobs.push(navigator.serviceWorker.getRegistrations().then(rs => Promise.all(rs.map(r => r.unregister()))));
+        }
+        if (window.caches && caches.keys) {
+          jobs.push(caches.keys().then(ks => Promise.all(ks.map(k => caches.delete(k)))));
+        }
+        Promise.all(jobs).then(go, go);
+      }
+    } catch (e) {}
+    return;
+  }
+  try { sessionStorage.removeItem('dep-fix'); } catch (e) {}
   const $ = s => document.querySelector(s);
   const $$ = s => Array.from(document.querySelectorAll(s));
   /* 安全绑定：元素不存在时跳过并告警，绝不让一次 null.addEventListener 炸掉 bindAll */

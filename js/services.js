@@ -128,6 +128,12 @@ const Dict = (() => {
 /* ---------- 翻译（多链路竞速，优先快且稳的路径） ---------- */
 const Translator = (() => {
   const cache = hydrateCache('en-reader-trans');
+  /* 清理历史异常缓存（如旧版错误提示、限额警告或 mock 文本），避免重复命中坏结果 */
+  for (const [k, v] of cache) {
+    if (typeof v !== 'string' || !v.trim() || /^(?:MOCK翻译|（翻译服务|MYMEMORY WARNING)/i.test(v)) {
+      cache.delete(k);
+    }
+  }
   const enc = encodeURIComponent;
 
   /* 用户自建代理（settings.translateProxy）。POST {text,from,to} -> {translatedText}。
@@ -164,9 +170,9 @@ const Translator = (() => {
     return out;
   }
 
-  /* MyMemory：免费无 Key、CORS 可用（匿名 5000 词/日）。作公共兜底。 */
+  /* MyMemory：免费无 Key、CORS 可用（带 de= 提升匿名配额）。作公共兜底。 */
   async function viaMyMemory(text) {
-    const url = 'https://api.mymemory.translated.net/get?q=' + enc(text.slice(0, 480)) + '&langpair=en|zh-CN';
+    const url = 'https://api.mymemory.translated.net/get?q=' + enc(text.slice(0, 480)) + '&langpair=en|zh-CN&de=enreader@yd.bot.cd';
     const res = await fetch(url, { signal: AbortSignal.timeout(7000) });
     if (!res.ok) throw new Error('mymemory ' + res.status);
     const data = await res.json();
