@@ -212,15 +212,16 @@ const Translator = (() => {
     return out;
   }
 
-  /* 提前建链：缩短首次点击的翻译延迟。若已配置代理则预热代理连接 + CORS 预检缓存。 */
+  /* 仅当用户配置了自建代理时才预热连接，不再向公共翻译接口发送无意义 "hi" 请求消耗突发限额 */
   function warmup(proxyUrl) {
-    const fire = (url, opts) => { try { fetch(url, opts).catch(() => {}); } catch (e) {} };
-    if (proxyUrl) {
-      fire(proxyUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'hi', from: 'en', to: 'zh-CN' }) });
-    } else {
-      fire(location.origin + '/api/translate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'hi', from: 'en', to: 'zh-CN' }) });
-      fire('https://api.mymemory.translated.net/get?q=hi&langpair=en|zh-CN');
-    }
+    if (!proxyUrl) return;
+    try {
+      fetch(proxyUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: 'hi', from: 'en', to: 'zh-CN' })
+      }).catch(() => {});
+    } catch (e) {}
   }
 
   return { translate, warmup };

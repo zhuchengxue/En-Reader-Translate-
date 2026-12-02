@@ -1,5 +1,7 @@
-/* Cloudflare Pages Function: 高可用翻译代理。
- * 并行竞速：Google (gtx) / Google (clients5) / MyMemory (带 de= 配额参数)。
+/* Cloudflare Pages Function: 高可用翻译/查词代理。
+ * 策略：
+ *  - 英文单词：优先有道词典建议接口（免 Key、无 CF IP 限流、真词典释义、~80ms），未命中时回退多路机翻；
+ *  - 句子/短语：并行竞速 Google (gtx) / Google (clients5) / MyMemory。
  * 路由：POST /api/translate  ->  { translatedText }
  */
 const cors = {
@@ -14,6 +16,18 @@ function jsonRes(obj, status = 200) {
     status,
     headers: { ...cors, 'Content-Type': 'application/json' }
   });
+}
+
+async function viaYoudaoDict(word) {
+  const url = 'https://dict.youdao.com/suggest?num=1&doctype=json&q=' + encodeURIComponent(word);
+  const r = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(3000) });
+  if (!r.ok) throw new Error('yd ' + r.status);
+  const data = await r.json();
+  const entry = data && data.data && Array.isArray(data.data.entries) ? data.data.entries[0] : null;
+  if (!entry || !entry.explain) throw new Error('yd empty');
+  // 确认词头匹配（忽略大小写），避免拼写相近的错词
+  if (entry.entry && entry.entry.toLowerCase() !== word.toLowerCase()) throw new Error('yd mismatch');
+  return String(entry.explain).trim();
 }
 
 async function viaGoogleGtx(text, from, to) {
@@ -66,6 +80,15 @@ export async function onRequest(context) {
   const from = (body.from || 'en').toString();
   const to = (body.to || 'zh-CN').toString();
   if (!text) return jsonRes({ translatedText: '' });
+
+  // 英文单词查词：优先有道真词典释义（不受 Cloudflare IP 机翻限流影响）
+  const isSingleWord = /^en/i.test(from) && /^zh/i.test(to) && /^[A-Za-z][A-Za-z'’-]{0,38}$/.test(text);
+  if (isSingleWord) {
+    try {
+      const explain = await viaYoudaoDict(text);
+      if (explain) return jsonRes({ translatedText: explain });
+    } catch (e) {}
+  }
 
   try {
     const translated = await Promise.any([

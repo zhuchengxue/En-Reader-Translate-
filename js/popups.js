@@ -159,7 +159,8 @@ const PopupManager = (() => {
 
       let html = esc(zhSent);
       if (word && zhWord && zhWord !== word) {
-        const cands = [...new Set([zhWord.trim(), ...zhWord.split(/[、,/，；;]/).map(s => s.trim()).filter(Boolean)])]
+        const cleaned = zhWord.replace(/\b(?:n|v|vt|vi|adj|adv|prep|conj|pron|det|art|num|int)\.\s*/gi, '');
+        const cands = [...new Set([cleaned.trim(), ...cleaned.split(/[、,/，；;（）()]/).map(s => s.trim()).filter(s => s.length >= 1)])]
           .sort((a, b) => b.length - a.length);
         for (const c of cands) {
           if (c && zhSent.includes(c)) {
